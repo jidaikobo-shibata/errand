@@ -46,6 +46,8 @@ class Session:
         self._server = None
         self._thread_id = None
         self._turn_id = None
+        self._starting_turn = False
+        self._early_completion = None
         self._submission_id = 0
         self._busy = False
         self._interrupt_requested = False
@@ -276,16 +278,23 @@ class Session:
             # Explicit null clears a reasoning setting when switching to a
             # model without supported reasoning options on the same thread.
             params["effort"] = self._effort
-            result = self._server.request("turn/start", params).result(timeout=60)
+            with self._lock:
+                if not self._current(generation):
+                    return
+                self._starting_turn = True
+                server = self._server
+            result = server.request("turn/start", params).result(timeout=60)
             if not self._current(generation):
                 return
             with self._lock:
                 if not self._current(generation) or submission_id != self._submission_id:
                     return
                 turn = result.get("turn", {})
+                self._starting_turn = False
+                completion, self._early_completion = self._early_completion, None
                 self._emit("submitted", text=text)
-                if turn.get("status") in {"completed", "failed", "interrupted"}:
-                    self._busy = False
+                if completion is not None or turn.get("status") in {"completed", "failed", "interrupted"}:
+                    self._finish_turn(completion if completion is not None else turn)
                 elif self._busy:
                     self._turn_id = turn["id"]
                     self._emit("state", busy=True, message="実行中…")
@@ -300,6 +309,8 @@ class Session:
                 if failed:
                     self._stopping_servers.add(failed)
                 self._thread_id = self._turn_id = None
+                self._starting_turn = False
+                self._early_completion = None
                 self._requests.clear()
                 self._items.clear()
                 self._mcp_confirmations.clear()
@@ -339,21 +350,27 @@ class Session:
                 self._emit("output", item_id=params.get("itemId", ""), text=params.get("delta", ""))
             elif method == "turn/completed":
                 turn = params.get("turn", {})
-                self._busy = False
-                self._turn_id = None
-                self._requests.clear()
-                self._emit("requests_clear")
-                status = turn.get("status", "completed")
-                messages = {"completed": "入力を待っています。", "interrupted": "中断しました。", "failed": "作業に失敗しました。"}
-                if turn.get("error"):
-                    self._emit("error", message=turn["error"].get("message", str(turn["error"])))
-                self._emit("state", busy=False, message=messages.get(status, status), status=status)
+                if self._starting_turn:
+                    self._early_completion = turn
+                elif self._busy:
+                    self._finish_turn(turn)
             elif method == "serverRequest/resolved":
                 self._requests.pop(params.get("requestId"), None)
                 self._emit("request_resolved", request_id=params.get("requestId"))
             elif method == "error":
                 error = params.get("error", {})
                 self._emit("error", message=error.get("message", str(error)))
+
+    def _finish_turn(self, turn):
+        self._busy = False
+        self._turn_id = None
+        self._requests.clear()
+        self._emit("requests_clear")
+        status = turn.get("status", "completed")
+        messages = {"completed": "入力を待っています。", "interrupted": "中断しました。", "failed": "作業に失敗しました。"}
+        if turn.get("error"):
+            self._emit("error", message=turn["error"].get("message", str(turn["error"])))
+        self._emit("state", busy=False, message=messages.get(status, status), status=status)
 
     def _request(self, generation, message):
         from ..core.elicitation import confirmation_key
@@ -472,6 +489,8 @@ class Session:
             summary, self._summary = self._summary, None
             self._generation += 1
             self._busy = False
+            self._starting_turn = False
+            self._early_completion = None
             self._thread_id = self._turn_id = None
             self._requests.clear()
             self._items.clear()

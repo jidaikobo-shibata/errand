@@ -1,3 +1,4 @@
+from concurrent.futures import Future
 from pathlib import Path
 import json
 import shutil
@@ -14,6 +15,27 @@ from chat_foundation.codex.session import Session as SharedSession
 ROOT = Path(__file__).resolve().parent.parent
 
 class SessionTests(unittest.TestCase):
+    def test_submission_is_published_before_early_completion(self):
+        session = self.session
+        server = Mock()
+        session._server, session._thread_id = server, "thread"
+
+        def start(method, params):
+            self.assertEqual(method, "turn/start")
+            session._event(session._generation, {"method": "turn/completed", "params": {
+                "turn": {"id": "turn", "status": "completed"}}})
+            self.assertTrue(session.busy)
+            result = Future()
+            result.set_result({"turn": {"id": "turn", "status": "inProgress"}})
+            return result
+
+        server.request.side_effect = start
+        session.send("quick")
+        self.finished()
+        relevant = [kind for kind, data in self.events
+                    if kind == "submitted" or (kind == "state" and not data["busy"])]
+        self.assertEqual(relevant, ["submitted", "state"])
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

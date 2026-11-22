@@ -178,23 +178,32 @@ def link_target(target):
     return None
 
 
+INLINE_PLAIN = re.compile(r"[^\\`!\[<*_~]+")
+INLINE_CODE = re.compile(r"(`+)(.+?)\1(?!`)")
+INLINE_LINK = re.compile(r"(!?)\[([^\]\n]+)\]\((<[^>\n]+>|[^\s)]+)(?:\s+\"[^\"]*\")?\)")
+INLINE_AUTO = re.compile(r"<(https?://[^<>\s]+)>")
+
+
 def inline(text, depth=0):
     if depth > 8:
         return escape(text)
     output = []
     position = 0
     while position < len(text):
-        rest = text[position:]
-        if rest.startswith("\\") and len(rest) > 1 and rest[1] in r"\`*_{}[]()#+-.!>":
-            output.append(escape(rest[1]))
+        if run := INLINE_PLAIN.match(text, position):
+            output.append(escape(run[0]))
+            position = run.end()
+            continue
+        if text[position] == "\\" and position + 1 < len(text) and text[position + 1] in r"\`*_{}[]()#+-.!>":
+            output.append(escape(text[position + 1]))
             position += 2
             continue
-        code = re.match(r"(`+)(.+?)\1(?!`)", rest)
+        code = INLINE_CODE.match(text, position)
         if code:
             output.append('<span font_family="monospace">' + escape(code[2]) + '</span>')
-            position += code.end()
+            position = code.end()
             continue
-        link = re.match(r"(!?)\[([^\]\n]+)\]\((<[^>\n]+>|[^\s)]+)(?:\s+\"[^\"]*\")?\)", rest)
+        link = INLINE_LINK.match(text, position)
         if link:
             target = link_target(link[3].removeprefix("<").removesuffix(">"))
             title = inline(link[2], depth + 1)
@@ -202,23 +211,24 @@ def inline(text, depth=0):
                 output.append(f'<a href="{escape(target, quote=True)}">{title}</a>')
             else:
                 output.append(title)
-            position += link.end()
+            position = link.end()
             continue
-        auto = re.match(r"<(https?://[^<>\s]+)>", rest)
+        auto = INLINE_AUTO.match(text, position)
         if auto and link_target(auto[1]):
             output.append(f'<a href="{escape(auto[1], quote=True)}">{escape(auto[1])}</a>')
-            position += auto.end()
+            position = auto.end()
             continue
         matched = False
         for delimiter, tag in [("**", "b"), ("__", "b"), ("~~", "s"), ("*", "i"), ("_", "i")]:
-            if not rest.startswith(delimiter):
+            if not text.startswith(delimiter, position):
                 continue
             if delimiter == "_" and position and text[position - 1].isalnum():
                 continue
-            end = rest.find(delimiter, len(delimiter))
-            if end > len(delimiter) and not rest[len(delimiter)].isspace():
-                output.append(f'<{tag}>' + inline(rest[len(delimiter):end], depth + 1) + f'</{tag}>')
-                position += end + len(delimiter)
+            start = position + len(delimiter)
+            end = text.find(delimiter, start)
+            if end > start and not text[start].isspace():
+                output.append(f'<{tag}>' + inline(text[start:end], depth + 1) + f'</{tag}>')
+                position = end + len(delimiter)
                 matched = True
                 break
         if matched:

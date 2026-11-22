@@ -23,12 +23,16 @@ class PromptInput:
         self.selection_idle = None
         self.preediting = False
         self.rejected_redo = None
+        self.pending_restore = None
+        self.restore_idle = None
         buffer = view.get_buffer()
         self.insertion_guard = buffer.connect("insert-text", self.check_insertion)
         self.deletion_guard = buffer.connect("delete-range", self.check_deletion)
         buffer.connect("changed", self.invalidate)
         self.redo_guard = buffer.connect("redo", self.check_redo)
-        buffer.connect("notify::can-redo", self.redo_changed)
+        buffer.connect_after("notify::can-redo", self.redo_changed)
+        buffer.connect_after("changed", self.sync_redo_action)
+        view.connect_after("notify::editable", lambda *_: self.sync_redo_action(buffer))
         buffer.connect("mark-set", self.mark_changed)
         view.connect("paste-clipboard", self.paste)
         view.connect("unmap", self.cancel)
@@ -119,12 +123,24 @@ class PromptInput:
         if replacement is not None:
             expected, removed, left, cursor_at_left = replacement
             if current == expected and offset == left:
-                GLib.idle_add(self.restore_rejected_selection, buffer, replacement, self.revision)
+                self.pending_restore = replacement
+                if self.restore_idle is None:
+                    self.restore_idle = GLib.idle_add(self.restore_when_idle, buffer, priority=GLib.PRIORITY_HIGH_IDLE)
 
-    def restore_rejected_selection(self, buffer, replacement, revision):
-        if revision != self.revision:
-            return GLib.SOURCE_REMOVE
+    def restore_when_idle(self, buffer):
+        self.restore_idle = None
+        replacement, self.pending_restore = self.pending_restore, None
+        if replacement is not None:
+            self.restore_rejected_selection(buffer, replacement)
+        return GLib.SOURCE_REMOVE
+
+    def restore_rejected_selection(self, buffer, replacement):
         expected, removed, left, cursor_at_left = replacement
+        current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+        if current != expected:
+            return
+        cursor, bound = (buffer.get_iter_at_mark(mark).get_offset()
+                         for mark in (buffer.get_insert(), buffer.get_selection_bound()))
         original = expected[:left] + removed + expected[left:]
         # Undo GTK's deletion after it has closed the input action. This keeps
         # the restoration out of the undo stack.
@@ -141,22 +157,30 @@ class PromptInput:
                     buffer.insert(buffer.get_iter_at_offset(left), removed)
             else:
                 buffer.insert(buffer.get_iter_at_offset(left), removed)
-        start = buffer.get_iter_at_offset(left)
-        end = buffer.get_iter_at_offset(left + len(removed))
-        if not cursor_at_left:
-            start, end = end, start
-        buffer.select_range(start, end)
-        return GLib.SOURCE_REMOVE
+        if cursor == bound == left:
+            cursor, bound = (left, left + len(removed)) if cursor_at_left else (left + len(removed), left)
+        else:
+            cursor += len(removed) if cursor > left else 0
+            bound += len(removed) if bound > left else 0
+        buffer.select_range(buffer.get_iter_at_offset(cursor), buffer.get_iter_at_offset(bound))
+        self.sync_redo_action(buffer)
+
+    def redo_is_rejected(self, buffer):
+        return (self.rejected_redo is not None
+                and buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == self.rejected_redo)
 
     def check_redo(self, buffer):
-        if self.rejected_redo is not None:
-            current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-            if current == self.rejected_redo:
-                buffer.stop_emission_by_name("redo")
+        if self.redo_is_rejected(buffer):
+            buffer.stop_emission_by_name("redo")
+
+    def sync_redo_action(self, buffer):
+        enabled = self.view.get_editable() and buffer.get_can_redo() and not self.redo_is_rejected(buffer)
+        self.view.action_set_enabled("text.redo", enabled)
 
     def redo_changed(self, buffer, _property):
         if not buffer.get_can_redo():
             self.rejected_redo = None
+        self.sync_redo_action(buffer)
 
     def check_deletion(self, buffer, start, end):
         self.clear_replaced_selection()

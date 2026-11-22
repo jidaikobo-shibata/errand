@@ -77,16 +77,22 @@ def run(_):
         buffer.begin_user_action()
         buffer.insert_at_cursor('日本語')
         buffer.end_user_action()
+        buffer.place_cursor(buffer.get_start_iter())
         deadline = time.monotonic() + 3
-        while not buffer.get_has_selection():
+        while buffer.get_char_count() != 4_096:
             if time.monotonic() > deadline:
-                raise AssertionError('Rejected replacement was not restored')
+                raise AssertionError('Rejected replacement was not restored after moving the cursor')
             GLib.MainContext.default().iteration(False)
+        assert buffer.get_iter_at_mark(buffer.get_insert()).get_offset() == 0
+        with buffer.handler_block(view.prompt_input.redo_guard):
+            view.input.activate_action('text.redo', None)
         assert buffer.get_char_count() == 4_096
-        assert tuple(it.get_offset() for it in buffer.get_selection_bounds()) == (4_094, 4_096)
         buffer.undo()
         assert buffer.get_char_count() == 4_095
-        buffer.redo()
+        assert view.input.activate_action('text.redo', None)
+        assert buffer.get_char_count() == 4_096
+        with buffer.handler_block(view.prompt_input.redo_guard):
+            view.input.activate_action('text.redo', None)
         assert buffer.get_char_count() == 4_096
         buffer.redo()
         assert buffer.get_char_count() == 4_096

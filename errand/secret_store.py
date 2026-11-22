@@ -1,8 +1,12 @@
 """OS credential storage. No plaintext persistence or secret-bearing subprocesses."""
+from concurrent.futures import CancelledError, Future
 import sys
 import threading
 
 from chat_foundation.gemini.credentials import read_api_key
+
+
+LAUNCH_KEY_READ_TIMEOUT = 5
 
 
 class StoreError(RuntimeError):
@@ -19,6 +23,9 @@ class SecretStore:
         self.isolated = isolated
         self._memory = None
         self._lock = threading.Lock()
+        self._launch_lock = threading.Lock()
+        self._launch_read = None
+        self._launch_reads_closed = False
 
     def _backend(self):
         if sys.platform == 'darwin':
@@ -46,6 +53,50 @@ class SecretStore:
     def load(self):
         value = self._call('load')
         return read_api_key(environ={'GEMINI_API_KEY': value}) if value is not None else None
+
+    def load_for_launch(self):
+        # OS credential APIs can block even while the app is shutting down.
+        # Share one daemon read, while keeping callers' wait bounded.
+        with self._launch_lock:
+            if self._launch_reads_closed:
+                raise StoreError('APIキーの読み取りを終了しました。')
+            if self._launch_read is None:
+                request = self._launch_read = Future()
+                worker = threading.Thread(target=self._read_launch_key, args=(request,),
+                                          name='credential-launch-read', daemon=True)
+                try:
+                    worker.start()
+                except RuntimeError:
+                    self._launch_read = None
+                    raise StoreError('保管庫の読み取りを開始できませんでした。') from None
+            else:
+                request = self._launch_read
+        try:
+            return request.result(timeout=LAUNCH_KEY_READ_TIMEOUT)
+        except CancelledError:
+            raise StoreError('APIキーの読み取りを終了しました。') from None
+        except TimeoutError:
+            raise StoreError('OSの保管庫からAPIキーを読み取る処理が時間切れになりました。') from None
+
+    def _read_launch_key(self, request):
+        try:
+            key = self.load()
+            error = None
+        except Exception as exc:
+            key, error = None, exc
+        with self._launch_lock:
+            self._launch_read = None
+            if not request.cancelled():
+                if error is None:
+                    request.set_result(key)
+                else:
+                    request.set_exception(error)
+
+    def close_launch_reads(self):
+        with self._launch_lock:
+            self._launch_reads_closed = True
+            if self._launch_read is not None:
+                self._launch_read.cancel()
 
     def save(self, key):
         key = read_api_key(environ={'GEMINI_API_KEY': key})

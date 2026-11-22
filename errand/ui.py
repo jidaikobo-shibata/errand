@@ -437,6 +437,10 @@ class Application(Adw.Application):
             except Exception:
                 logging.exception('Failed to clean up %s', name)
 
+        credential_store = getattr(getattr(self, 'services', None), 'credential_store', None)
+        close_launch_reads = getattr(credential_store, 'close_launch_reads', None)
+        if close_launch_reads is not None:
+            cleanup('credential launch reads', close_launch_reads)
         if self.mac_reopen:
             cleanup('macOS reopen handler', self.mac_reopen.close)
         cleanup('runtime setup', self.runtime.close)

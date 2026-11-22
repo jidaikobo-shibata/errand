@@ -51,7 +51,7 @@ class AIServices(CodexServices):
             launch = Launcher(executable=self.settings.get('gemini-cli-path'),
                               credentials_path=self.settings.get('gemini-env-path') or None,
                               mcp_config=self.settings.get('gemini-mcp-config'), client_info=self.product.client_info(),
-                              key_provider=self.credential_store.load)
+                              key_provider=self.credential_store.load_for_launch)
             return ACPSession(emit, dispatch=dispatch, launch=launch,
                               instructions=self.product.instructions + self.product.gemini_cli_instructions,
                               summary_instructions=self.product.summary_instructions,

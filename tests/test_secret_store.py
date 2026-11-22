@@ -1,7 +1,10 @@
 from contextlib import contextmanager
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
@@ -77,6 +80,56 @@ class SecretTests(unittest.TestCase):
             self.assertEqual(store.load(), 'replacement')
             store.delete()
             self.assertIsNone(store.load())
+
+    def test_launch_key_timeout_reuses_inflight_read(self):
+        store = SecretStore('test')
+        release = Event()
+        backend = Mock()
+        backend.load.side_effect = lambda: (release.wait(5), 'test-key')[1]
+        with patch.object(store, '_backend', return_value=backend), \
+                patch('errand.secret_store.LAUNCH_KEY_READ_TIMEOUT', 0.03):
+            try:
+                for _ in range(2):
+                    with self.assertRaisesRegex(StoreError, '時間切れ'):
+                        store.load_for_launch()
+                backend.load.assert_called_once_with()
+            finally:
+                release.set()
+                store.close_launch_reads()
+
+    def test_shutdown_exits_while_gemini_waits_for_locked_store(self):
+        script = """
+from threading import Event, Thread
+from unittest.mock import Mock
+from chat_foundation.acp.session import Session
+from errand.secret_store import SecretStore
+
+store = SecretStore('test')
+write_started, entered_launch = Event(), Event()
+
+class BlockedStore:
+    def save(self, _key):
+        write_started.set()
+        Event().wait()
+
+store._backend = BlockedStore
+Thread(target=store.save, args=('fake-key',), daemon=True).start()
+assert write_started.wait(2)
+
+def launch(_directory, _instructions):
+    entered_launch.set()
+    store.load_for_launch()
+    raise AssertionError('No CLI should start')
+
+session = Session(Mock(), dispatch=lambda *_: None, launch=launch,
+                  instructions='', summary_instructions='')
+session.load_models()
+assert entered_launch.wait(2)
+store.close_launch_reads()
+session.close(wait=False)
+"""
+        subprocess.run([sys.executable, '-c', script],
+                       cwd=Path(__file__).resolve().parents[1], check=True, timeout=4)
 
     def test_blank_file_path_reads_default_file_without_environment(self):
         with tempfile.TemporaryDirectory() as directory:

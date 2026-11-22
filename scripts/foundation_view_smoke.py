@@ -166,6 +166,24 @@ def run(_):
             assert view.prompt_input.text_drop_motion(None, drop, x, y) == Gdk.DragAction.MOVE
         drop.get_formats.return_value = Gdk.ContentFormats.new(['text/plain', 'text/uri-list'])
         assert not view.prompt_input.accept_text_drop(None, drop)
+        # A same-buffer move is measured after removing the source range.
+        original = ('a' * 99 + '\n') * 999 + 'a' * 99 + 'b'
+        buffer.set_text(original)
+        buffer.select_range(buffer.get_iter_at_offset(99_999), buffer.get_end_iter())
+        local = Mock()
+        local.get_actions.return_value = Gdk.DragAction.MOVE
+        local.get_drag.return_value.get_selected_action.return_value = Gdk.DragAction.MOVE
+        local.get_drag.return_value.get_content.return_value = buffer.get_selection_content()
+        local.get_formats.return_value = Gdk.ContentFormats.new_for_gtype(Gtk.TextBuffer)
+        local.read_value_finish.return_value = buffer
+        with patch.object(view.prompt_input, 'offset_at', return_value=0):
+            assert view.prompt_input.drop_text(None, local, x, y)
+        local.read_value_async.call_args.args[-1](local, None)
+        local.read_async.assert_not_called()
+        local.finish.assert_called_once_with(Gdk.DragAction(0))
+        assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'b' + original[:-1]
+        buffer.undo()
+        assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == original
         view.event('user', {'text': '依頼'})
         view.event('assistant', {'item_id': 'answer', 'text': '回答'})
         assert '依頼' in view.conversation_text()

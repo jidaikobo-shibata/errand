@@ -33,7 +33,8 @@ class PromptInput:
         for controller in view.observe_controllers():
             if isinstance(controller, Gtk.DropTarget) and GObject.TYPE_STRING in controller.get_gtypes():
                 controller.set_propagation_phase(Gtk.PropagationPhase.NONE)
-        text_drop = Gtk.DropTargetAsync.new(Gdk.ContentFormats.new(TEXT_FORMATS), TEXT_DROP_ACTIONS)
+        formats = Gdk.ContentFormats.new(TEXT_FORMATS).union(Gdk.ContentFormats.new_for_gtype(Gtk.TextBuffer))
+        text_drop = Gtk.DropTargetAsync.new(formats, TEXT_DROP_ACTIONS)
         text_drop.connect("accept", self.accept_text_drop)
         text_drop.connect("drag-enter", self.text_drop_motion)
         text_drop.connect("drag-motion", self.text_drop_motion)
@@ -114,7 +115,8 @@ class PromptInput:
                 and bool(drop.get_actions() & TEXT_DROP_ACTIONS)
                 and not formats.contain_gtype(Gdk.FileList)
                 and not formats.contain_mime_type("text/uri-list")
-                and any(formats.contain_mime_type(mime) for mime in TEXT_FORMATS))
+                and (any(formats.contain_mime_type(mime) for mime in TEXT_FORMATS)
+                     or (drop.get_drag() is not None and formats.contain_gtype(Gtk.TextBuffer))))
 
     def drop_hits_selection(self, offset):
         bounds = self.view.get_buffer().get_selection_bounds()
@@ -211,7 +213,57 @@ class PromptInput:
                 if failed_drop is not None:
                     failed_drop.finish(Gdk.DragAction(0))
 
-        source.read_async(TEXT_FORMATS, GLib.PRIORITY_DEFAULT, cancel, stream_ready)
+        def local_buffer_ready(source, result):
+            try:
+                origin = source.read_value_finish(result)
+                if isinstance(origin, GObject.Value):
+                    origin = origin.get_object()
+            except GLib.Error:
+                origin = None
+            if not is_current():
+                return
+            if origin == self.view.get_buffer():
+                self.finish(cancel)
+                # This is a local edit. End the transfer without asking GTK
+                # to delete the source range after we have rearranged it.
+                drop.finish(Gdk.DragAction(0))
+                if revision == self.revision:
+                    self.move_selection(offset)
+            else:
+                read_stream()
+
+        def read_stream():
+            source.read_async(TEXT_FORMATS, GLib.PRIORITY_DEFAULT, cancel, stream_ready)
+
+        drag = drop.get_drag() if drop is not None else None
+        if (drag is not None and action == Gdk.DragAction.MOVE
+                and drag.get_content().ref_formats().contain_gtype(Gtk.TextBuffer)):
+            drop.read_value_async(Gtk.TextBuffer, GLib.PRIORITY_DEFAULT, cancel, local_buffer_ready)
+        else:
+            read_stream()
+
+    def move_selection(self, offset):
+        buffer = self.view.get_buffer()
+        selection = buffer.get_selection_bounds()
+        if not self.view.get_editable() or not selection or self.drop_hits_selection(offset):
+            return False
+        start, end = selection
+        left, right = start.get_offset(), end.get_offset()
+        text = buffer.get_text(start, end, True)
+        current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+        remaining = current[:left] + current[right:]
+        target = offset if offset < left else offset - (right - left)
+        if not self.fits(remaining[:target] + text + remaining[target:]):
+            return False
+        buffer.begin_user_action()
+        try:
+            buffer.delete(start, end)
+            location = buffer.get_iter_at_offset(target)
+            buffer.insert(location, text)
+            buffer.place_cursor(location)
+        finally:
+            buffer.end_user_action()
+        return True
 
     def insert_pasted_prompt(self, text, revision, offset=None, *, replace_selection=True):
         if revision != self.revision or not self.view.get_editable():

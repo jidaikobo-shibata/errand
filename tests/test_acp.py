@@ -768,6 +768,10 @@ class ACPTests(unittest.TestCase):
         self.assertEqual([data['text'] for kind, data in events
                           if kind in ('submitted', 'delta', 'assistant')], ['question', 'answer', 'answer'])
 
+        states = [data for kind, data in events if kind == 'state']
+        self.assertEqual([data.get('status') for data in states], ['completed', None])
+        self.assertTrue(states[-1]['idle_disconnect'])
+
         deliveries.clear()
         session._emit('delta', item_id='turn', text='before reset')
         session.reset()

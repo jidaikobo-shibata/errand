@@ -1097,7 +1097,7 @@ class Conversation(Gtk.Box):
             self.add_message("エラー", data["message"], preserve_summary=data.get("preserve_summary", False))
         elif kind == "state":
             busy = data["busy"]
-            if not busy:
+            if not busy and not data.get("idle_disconnect"):
                 self.pending_submission = None
                 if self._response_timing:
                     self._response_timing.finish(time.monotonic(), data.get('status') or

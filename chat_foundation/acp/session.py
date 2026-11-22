@@ -79,11 +79,11 @@ class Session:
     def _current(self, generation):
         return not self._closed and generation == self._generation
 
-    def _emit(self, kind, generation=None, **data):
+    def _emit(self, kind, generation=None, *, conversation_scoped=False, **data):
         generation = self._generation if generation is None else generation
 
         conversation_generation = self._conversation_generation
-        transcript_event = kind in {"user", "submitted", "delta", "assistant"}
+        transcript_event = conversation_scoped or kind in {"user", "submitted", "delta", "assistant"}
         summary_token = self._summary_result_token if kind == "summary" else None
 
         def deliver():
@@ -338,7 +338,7 @@ class Session:
             self._emit('requests_clear', generation)
             message = {'completed': '入力を待っています。', 'interrupted': '中断しました。',
                        'failed': '作業に失敗しました。', 'incomplete': '作業が途中で終了しました。'}[status]
-            self._emit('state', generation, busy=False, message=message, status=status)
+            self._emit('state', generation, conversation_scoped=True, busy=False, message=message, status=status)
 
     def _event(self, generation, server, message):
         with self._lock:
@@ -599,7 +599,7 @@ class Session:
             if summarizing:
                 self._emit('state', busy=True, message='引き継ぎ用の要約を作成中…')
             else:
-                self._emit('state', busy=False, message='再接続を待っています。', status='failed')
+                self._emit('state', busy=False, message='再接続を待っています。', idle_disconnect=True)
 
     def reset(self):
         with self._lock:

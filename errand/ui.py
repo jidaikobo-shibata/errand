@@ -301,6 +301,8 @@ class Application(Adw.Application):
     def run_application_menu_action(self, action, _parameter):
         window = self.get_active_window() or self.window
         focus = window.get_focus() if window is not None else None
+        if isinstance(window, Preferences) and window.path_is_composing():
+            return
         if isinstance(focus, PromptTextView) and focus.is_composing():
             return
         if action.get_name() == 'preferences':

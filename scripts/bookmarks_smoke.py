@@ -81,6 +81,30 @@ def check():
         view.input.get_buffer().set_text(' ')
         assert menu.menu.get_visible() and not save_current.get_sensitive()
         menu.menu.popdown()
+        app.open_preferences()
+        prefs = app.preferences
+        assert prefs.get_application() is app
+        assert not prefs.save_button.get_focus_on_click()
+        path_entry = prefs.path.get_delegate()
+        prefs.set_focus(path_entry)
+        with patch.object(app, 'get_active_window', return_value=prefs):
+            action = Gio.SimpleAction.new('quit', None)
+            action.connect('activate', app.run_application_menu_action)
+            with patch.object(app.window, 'quit_application') as quit_application, \
+                    patch.object(app, 'save_preferences') as save_preferences:
+                path_entry.emit('preedit-changed', '変換中')
+                prefs.save_button.emit('clicked')
+                action.activate(None)
+                save_preferences.assert_not_called()
+                quit_application.assert_not_called()
+                assert prefs.get_visible() and 'パスの変換を確定' in prefs.message.get_text()
+                path_entry.emit('preedit-changed', '')
+                prefs.path.set_text('/bin/sh')
+                action.activate(None)
+                quit_application.assert_called_once_with()
+                prefs.save_button.emit('clicked')
+                assert save_preferences.call_args.args[0]['codex-path'] == '/bin/sh'
+        assert app.preferences is None
         view.input.get_buffer().set_text('翻訳してください。')
         menu.refresh()
         save_current = next(child for child in menu.menu.get_child()

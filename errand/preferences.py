@@ -51,7 +51,7 @@ def accelerator_label(value):
 
 class Preferences(Adw.PreferencesWindow):
     def __init__(self, app):
-        super().__init__(title='環境設定', transient_for=app.window, modal=True,
+        super().__init__(title='環境設定', application=app, transient_for=app.window, modal=True,
                          default_width=540, default_height=450)
         self.app = app
         self.add_css_class('errand-window')
@@ -113,6 +113,11 @@ class Preferences(Adw.PreferencesWindow):
         self.path = self.add_path_entry(
             codex, '実行ファイルの絶対パス', app.settings.get('codex-path'),
             '空欄なら自動で検索します')
+        self.composing_paths = set()
+        for field in (self.path, self.gemini_env, self.gemini_path, self.gemini_mcp):
+            entry = field.get_delegate()
+            if isinstance(entry, Gtk.Text):
+                entry.connect('preedit-changed', self.path_preedit_changed)
         page.add(codex)
         self.shortcut_value = app.settings.get('open-errand')
         self.shortcut_overrides = app.settings.get('shortcuts')
@@ -136,7 +141,7 @@ class Preferences(Adw.PreferencesWindow):
         self.message.set_wrap_mode(2)
         self.message.set_text(app.settings.error or '')
         controls.add(self.message)
-        self.save_button = Gtk.Button(label='保存', halign=Gtk.Align.END)
+        self.save_button = Gtk.Button(label='保存', halign=Gtk.Align.END, focus_on_click=False)
         self.save_button.add_css_class('suggested-action')
         self.save_button.connect('clicked', self.save)
         controls.add(self.save_button)
@@ -144,7 +149,7 @@ class Preferences(Adw.PreferencesWindow):
         keyboard_controls = Adw.PreferencesGroup()
         self.keyboard_message = Gtk.Label(wrap=True, xalign=0)
         keyboard_controls.add(self.keyboard_message)
-        keyboard_save = Gtk.Button(label='保存', halign=Gtk.Align.END)
+        keyboard_save = Gtk.Button(label='保存', halign=Gtk.Align.END, focus_on_click=False)
         keyboard_save.add_css_class('suggested-action')
         keyboard_save.connect('clicked', self.save)
         keyboard_controls.add(keyboard_save)
@@ -268,7 +273,21 @@ class Preferences(Adw.PreferencesWindow):
             group.add(row)
         return entry
 
+    def path_preedit_changed(self, entry, text):
+        if text:
+            self.composing_paths.add(entry)
+        else:
+            self.composing_paths.discard(entry)
+
+    def path_is_composing(self):
+        return bool(self.composing_paths)
+
     def save(self, *_):
+        if self.path_is_composing():
+            message = 'パスの変換を確定してから保存してください。'
+            self.message.set_text(message)
+            self.keyboard_message.set_text(message)
+            return
         try:
             self.app.save_preferences({'font-size': int(self.font.get_value()),
                                        'ai-provider': self.provider_ids[self.provider.get_selected()],

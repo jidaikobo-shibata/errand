@@ -86,6 +86,31 @@ class SessionTests(unittest.TestCase):
             finally:
                 release.set()
 
+    def test_interrupt_stops_codex_while_initialization_is_pending(self):
+        session = self.session
+        pending, release = threading.Event(), threading.Event()
+        server = Mock()
+        server.close.side_effect = release.set
+
+        def initialize(*args, **kwargs):
+            pending.set()
+            release.wait(3)
+            raise OSError("connection closed")
+
+        with patch('chat_foundation.codex.session.AppServer', return_value=server), \
+                patch.object(session, '_initialize', side_effect=initialize):
+            try:
+                session.send('test')
+                self.assertTrue(pending.wait(1))
+                session.interrupt()
+                self.finished()
+                server.close.assert_called_once_with()
+                self.assertTrue(any(kind == 'state' and data.get('status') == 'interrupted'
+                                    for kind, data in self.events))
+                self.assertFalse(any(kind == 'submitted' for kind, _ in self.events))
+            finally:
+                release.set()
+
     def test_early_interrupt_waits_for_confirmed_turn_id(self):
         session = self.session
         server = Mock()

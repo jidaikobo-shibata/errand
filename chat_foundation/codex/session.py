@@ -270,11 +270,12 @@ class Session:
                 if self._effort is not None:
                     params["config"] = {"model_reasoning_effort": self._effort}
                 result = server.request("thread/start", params).result(timeout=60)
-                if not self._current(generation):
-                    return
-                self._thread_id = result["thread"]["id"]
-                self._emit("thread", thread_id=self._thread_id, model=result.get("model", ""),
-                           reasoning_effort=result.get("reasoningEffort"))
+                with self._lock:
+                    if not self._current(generation):
+                        return
+                    self._thread_id = result["thread"]["id"]
+                    self._emit("thread", thread_id=self._thread_id, model=result.get("model", ""),
+                               reasoning_effort=result.get("reasoningEffort"))
             if not self._current(generation):
                 return
             if self._interrupt_requested:
@@ -529,14 +530,29 @@ class Session:
         try:
             with self._lock:
                 if (not self._current(generation) or submission_id != self._submission_id
-                        or not self._busy or not self._interrupt_requested
-                        or not self._server or not self._turn_id):
+                        or not self._busy or not self._interrupt_requested or not self._server):
                     return
                 server, thread_id, turn_id = self._server, self._thread_id, self._turn_id
+                if thread_id is None:
+                    self._server = None
+                    self._mcp_confirmations.clear()
+                    self._stopping_servers.add(server)
+                    self._generation += 1
+                    generation = self._generation
+                elif turn_id is None:
+                    return
                 target = (generation, submission_id, turn_id)
                 if self._interrupt_target == target:
                     return
                 self._interrupt_target = target
+            if thread_id is None:
+                stopped = self._stop_server(server)
+                with self._lock:
+                    if self._current(generation):
+                        if not stopped:
+                            self._emit("error", message=STOP_FAILED)
+                        self._finish_turn({"status": "interrupted" if stopped else "failed"})
+                return
             # A blocked pipe write must not keep tab close from stopping the CLI.
             server.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}).result(timeout=10)
         except Exception as error:

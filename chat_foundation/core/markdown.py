@@ -81,14 +81,24 @@ def table_cells(line):
     return cells + ["".join(cell).strip()]
 
 
+BACKTICK_RUN = re.compile(r"`+")
+
+
 def math_blocks(source):
     """Find math delimiters outside inline code; preserve unfinished displays."""
     result, start, position = [], 0, 0
     while position < len(source):
+        if source.startswith(("\\\\", "\\`"), position):
+            position += 2
+            continue
         if source[position] == "`":
-            fence = re.match(r"`+", source[position:])[0]
-            end = source.find(fence, position + len(fence))
-            position = len(source) if end < 0 else end + len(fence)
+            fence = BACKTICK_RUN.match(source, position)
+            width = fence.end() - position
+            position = fence.end()
+            for closing in BACKTICK_RUN.finditer(source, position):
+                if closing.end() - closing.start() == width:
+                    position = closing.end()
+                    break
             continue
         opener = next((mark for mark in (r"\[", r"\(", "$$", "$")
                        if source.startswith(mark, position)), None)

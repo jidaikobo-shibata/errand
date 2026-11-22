@@ -43,6 +43,13 @@ class MathTests(unittest.TestCase):
         complete = blocks('説明\n$$\n\\frac{1}{2}\n$$')
         self.assertTrue(complete[-1].complete)
 
+    def test_literal_backticks_do_not_hide_following_math(self):
+        tick = chr(96)
+        for prefix in (chr(92) + tick, tick, tick * 2 + 'literal' + tick * 3):
+            with self.subTest(prefix=prefix):
+                parsed = blocks('前 ' + prefix + r' あと \(x^2\)')
+                self.assertEqual([b.text for b in parsed if b.kind == 'math'], ['x^2'])
+
     def test_code_currency_and_tables_stay_intact(self):
         source = '価格は$10と$20。`\\(x^2\\)`\n```tex\n\\[x^2\\]\n```'
         self.assertFalse(any(b.kind == 'math' for b in blocks(source)))

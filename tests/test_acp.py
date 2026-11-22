@@ -231,6 +231,66 @@ class ACPTests(unittest.TestCase):
                 prompt.cancel()
             session.close()
 
+    def test_failed_transport_stop_finishes_turn_and_prevents_reconnect(self):
+        session, events, launches = self.make_session()
+        server = session._server
+        prompt = Future()
+        prompt.set_exception(OSError('prompt failed'))
+        stop = server.close
+        original_request = server.request
+        with patch.object(server, 'request', side_effect=lambda method, params:
+                          prompt if method == 'session/prompt' else original_request(method, params)), \
+                patch.object(server, 'close', side_effect=TimeoutError('termination wait expired')):
+            try:
+                session.send('test')
+                self.until(lambda: any(kind == 'state' and data.get('status') == 'failed'
+                                       for kind, data in events))
+                self.assertFalse(session.busy)
+                self.assertTrue(any(kind == 'error' and '停止を確認できません' in data['message']
+                                    for kind, data in events))
+                with self.assertRaisesRegex(RuntimeError, '停止を確認できません'):
+                    session.send('次の依頼')
+                self.assertEqual(len(launches), 1)
+            finally:
+                stop()
+
+    def test_send_after_reset_waits_for_previous_transport_stop(self):
+        session, events, launches = self.make_session()
+        stopping, release, waiting = (threading.Event() for _ in range(3))
+        server = session._server
+        stop = server.close
+
+        def delayed_stop():
+            stopping.set()
+            try:
+                release.wait(5)
+            finally:
+                stop()
+
+        with patch.object(server, 'close', side_effect=delayed_stop):
+            try:
+                session.reset()
+                self.assertTrue(stopping.wait(1))
+                stop_event = session._connection_stop
+                self.assertIsNotNone(stop_event)
+                wait = stop_event.wait
+
+                def observed_wait():
+                    waiting.set()
+                    return wait()
+
+                with patch.object(stop_event, 'wait', side_effect=observed_wait):
+                    session.send('test')
+                    self.assertTrue(waiting.wait(1))
+                    self.assertEqual(len(launches), 1)
+                    self.assertTrue(session.busy)
+                    release.set()
+                    self.until(lambda: any(kind == 'state' and data.get('status') == 'completed'
+                                           for kind, data in events))
+                self.assertEqual(len(launches), 2)
+            finally:
+                release.set()
+
     def test_async_close_completes_before_interpreter_exits(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

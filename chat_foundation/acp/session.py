@@ -10,6 +10,7 @@ from ..core.process_rpc import JsonRpcProcess, RpcError
 
 
 INTERRUPT_TIMEOUT_SECONDS = 5
+STOP_FAILED = '前のCLIの停止を確認できませんでした。このタブを閉じてください。'
 
 
 class Session:
@@ -60,6 +61,8 @@ class Session:
         self._interrupt_requested = False
         self._cancel_notice_turn = None
         self._stopping_turn = None
+        self._connection_stop = None
+        self._connection_stop_failed = False
         self._deferred_finish = None
         self._summary = None
 
@@ -82,10 +85,18 @@ class Session:
 
     def _connect(self, generation):
         with self._connect_lock:
-            if not self._current(generation):
-                raise RpcError('接続を終了しました。')
-            if self._server and self._session_id:
-                return self._server
+            while True:
+                with self._lock:
+                    if not self._current(generation):
+                        raise RpcError('接続を終了しました。')
+                    if self._connection_stop_failed:
+                        raise RpcError(STOP_FAILED)
+                    if self._server and self._session_id:
+                        return self._server
+                    stopping = self._connection_stop
+                    if stopping is None:
+                        break
+                stopping.wait()
             spec = self.launch(self._scratch.name, self.instructions)
             server = self.process_factory(
                 spec['command'], spec['cwd'], lambda m: self._event(generation, m),
@@ -161,9 +172,10 @@ class Session:
                        default_model=self.default_model, default_effort=None)
         except Exception:
             if self._current(generation):
-                self._emit('models_error', generation, message=(
-                    'CLIの起動・接続に失敗しました。実行ファイル、APIキー、CLIの対応バージョンを確認してください。'))
                 self._dispose_connection()
+                message = STOP_FAILED if self._connection_stop_failed else (
+                    'CLIの起動・接続に失敗しました。実行ファイル、APIキー、CLIの対応バージョンを確認してください。')
+                self._emit('models_error', generation, message=message)
         finally:
             self._loading_models = False
             self._emit('models_state', loading=False)
@@ -203,6 +215,8 @@ class Session:
                 raise RpcError('この会話は終了しています。')
             if self._busy:
                 raise RpcError('実行中です。完了を待つか、中断してください。')
+            if self._connection_stop_failed:
+                raise RpcError(STOP_FAILED)
             if not text:
                 raise RpcError('お願いを入力してください。')
             model = model or self.default_model
@@ -261,7 +275,7 @@ class Session:
         except Exception:
             if self._current(generation):
                 self._dispose_connection()
-                if not self._interrupt_requested:
+                if not self._interrupt_requested and not self._connection_stop_failed:
                     self._emit('error', generation, message=(
                         f'{self.assistant_name}の処理に失敗しました。CLIの認証・利用上限を確認してください。'
                         '次の送信は新しい会話として接続します。'))
@@ -285,7 +299,7 @@ class Session:
                 return
             cancelled = self._interrupt_requested or reason == 'cancelled'
             status = 'interrupted' if cancelled else 'completed' if reason == 'end_turn' else 'incomplete'
-            if reason == 'failed':
+            if reason == 'failed' or self._connection_stop_failed:
                 status = 'failed'
             if self._text:
                 self._emit('assistant', generation, item_id=self._item_id, text=self._text)
@@ -485,11 +499,38 @@ class Session:
         self._dispose_connection(expected_turn=turn_id, interrupt_generation=generation)
 
     def _detach_connection(self):
-        # Call while holding the state lock; closing the server may block.
+        # Publish the stop before dropping the server, while holding the state lock.
         server, self._server = self._server, None
         self._session_id = None
         self._requests.clear()
+        if server:
+            self._connection_stop = threading.Event()
+            self._stopping_turn = self._item_id if self._busy else None
         return server
+
+    def _wait_for_connection_stop(self):
+        with self._lock:
+            stopping = self._connection_stop
+        if stopping is not None:
+            stopping.wait()
+
+    def _stop_connection(self, server):
+        failed = False
+        try:
+            server.close()
+        except Exception:
+            failed = True
+        finally:
+            with self._lock:
+                self._connection_stop_failed = failed
+                turn_id, self._stopping_turn = self._stopping_turn, None
+                self._connection_stop.set()
+                self._connection_stop = None
+                completion = self._take_deferred_finish(turn_id)
+            if failed:
+                self._emit('error', message=STOP_FAILED)
+            if completion is not None:
+                self._finish(*completion)
 
     def _dispose_connection(self, expected_turn=None, *, interrupt_generation=None):
         with self._lock:
@@ -499,43 +540,32 @@ class Session:
                     not self._current(interrupt_generation) or self._cancel_notice_turn != expected_turn):
                 return
             server = self._detach_connection()
-            if not server:
-                return
-            turn_id = self._item_id if self._busy else None
-            # close() can fail a pending request before the CLI stops.
-            self._stopping_turn = turn_id
-        try:
-            server.close()
-        finally:
-            with self._lock:
-                self._stopping_turn = None
-                completion = self._take_deferred_finish(turn_id)
-            if completion is not None:
-                self._finish(*completion)
+        if server:
+            self._stop_connection(server)
 
     def _disconnected(self, generation):
         # Pending requests fail on the reader thread; the waiting worker owns cleanup.
         with self._lock:
             if not self._current(generation) or self._busy or self._loading_models or not self._server:
                 return
-            old, self._server = self._server, None
-            self._session_id = None
+            old = self._detach_connection()
             self._generation += 1
-        self._background_cleanup(old.close)
-        self._emit('error', message=f'{self.assistant_name}との接続が切れました。次の送信で新しい会話を開始します。')
-        self._emit('state', busy=False, message='再接続を待っています。', status='failed')
+            generation = self._generation
+        self._background_cleanup(lambda: self._stop_connection(old))
+        self._emit('error', generation,
+                   message=f'{self.assistant_name}との接続が切れました。次の送信で新しい会話を開始します。')
+        self._emit('state', generation, busy=False, message='再接続を待っています。', status='failed')
 
     def reset(self):
-        if self._busy or self._loading_models:
-            raise RpcError('実行中の処理を終えてから、新しいお願いを始めてください。')
         with self._lock:
+            if self._busy or self._loading_models:
+                raise RpcError('実行中の処理を終えてから、新しいお願いを始めてください。')
             self._generation += 1
             self._tools.clear()
             self._text = ''
-            old, self._server = self._server, None
-            self._session_id = None
+            old = self._detach_connection()
         if old:
-            self._background_cleanup(old.close)
+            self._background_cleanup(lambda: self._stop_connection(old))
         self._emit('reset')
 
     def summarize(self, conversation, model=None, effort=None):
@@ -606,6 +636,7 @@ class Session:
                 summary.close()
             self._dispose_connection()
             with self._connect_lock:
+                self._wait_for_connection_stop()
                 self._scratch.cleanup()
 
         if wait:

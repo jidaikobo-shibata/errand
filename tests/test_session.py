@@ -51,11 +51,16 @@ class SessionTests(unittest.TestCase):
         server.request.side_effect = start
         session.send("next")
         self.wait(lambda: session._turn_id == "new")
+        previous_start = {"method": "turn/started", "params": {"turn": {"id": "old"}}}
+        session._event(session._generation, previous_start)
         session._event(session._generation, previous)
+        self.assertEqual(session._turn_id, "new")
         self.assertTrue(session.busy)
         session._event(session._generation, {"method": "turn/completed", "params": {
             "turn": {"id": "new", "status": "completed"}}})
         self.finished()
+        session._event(session._generation, previous_start)
+        self.assertIsNone(session._turn_id)
 
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session

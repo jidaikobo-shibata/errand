@@ -336,7 +336,11 @@ class Session:
             if params.get("threadId") and self._thread_id and params["threadId"] != self._thread_id:
                 return
             if method == "turn/started":
-                self._turn_id = params["turn"]["id"]
+                turn_id = params["turn"]["id"]
+                if (not self._busy or (self._turn_id is None and not self._starting_turn)
+                        or (self._turn_id is not None and turn_id != self._turn_id)):
+                    return
+                self._turn_id = turn_id
                 if self._interrupt_requested:
                     self._pool.submit(self._interrupt, generation, self._submission_id)
             elif method == "item/agentMessage/delta":

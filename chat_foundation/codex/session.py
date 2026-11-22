@@ -544,9 +544,8 @@ class Session:
             if old:
                 self._stopping_servers.add(old)
                 self._background_cleanup(lambda: self._stop_detached_server(old))
-            summary, self._summary = self._summary, None
             self._generation += 1
-            self._busy = False
+            self._busy = self._summary is not None
             self._starting_turn = False
             self._early_completions.clear()
             self._early_requests.clear()
@@ -557,9 +556,8 @@ class Session:
             self._mcp_confirmations.clear()
             self._emit("requests_clear")
             self._emit("error", message=error)
-            self._emit("state", busy=False, message="接続が終了しました。次の送信で新しい会話として再接続します。")
-        if summary:
-            summary.close(wait=False)
+            if not self._busy:
+                self._emit("state", busy=False, message="接続が終了しました。次の送信で新しい会話として再接続します。")
 
     def _wait_for_server_stops(self):
         with self._stop_changed:
@@ -605,7 +603,7 @@ class Session:
 
         def receive(kind, data):
             with self._lock:
-                if not self._current(generation) or self._summary is not summary:
+                if self._closed or self._summary is not summary:
                     return
                 if kind == "assistant":
                     answers[data["item_id"]] = data["text"]
@@ -633,7 +631,6 @@ class Session:
         with self._lock:
             if self._closed or self._busy:
                 raise RpcError("応答を待ってから要約してください。")
-            generation = self._generation
             summary = Session(receive, codex=self.codex, command=self.command, instructions=self.summary_instructions,
                               summary_instructions=self.summary_instructions, client_info=self.client_info,
                               resolve_codex=self.resolve_codex, scratch_prefix=self.scratch_prefix)
@@ -644,7 +641,7 @@ class Session:
                 summary.send("次の会話を新しいCodexスレッドへ引き継ぐために要約してください。\n\n" + conversation,
                              model=model, effort=effort)
             except Exception as error:
-                if self._current(generation) and self._summary is summary:
+                if not self._closed and self._summary is summary:
                     self._summary = None
                     self._busy = False
                     self._emit("state", busy=False, message=str(error))

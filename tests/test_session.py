@@ -394,6 +394,27 @@ class SessionTests(unittest.TestCase):
             session.summarize("conversation")
         child.interrupt.assert_called_once_with()
 
+    def test_main_disconnect_does_not_abort_independent_summary(self):
+        session = self.session
+        session._server, session._thread_id = Mock(), "original"
+        child = Mock()
+        with patch("chat_foundation.codex.session.Session", return_value=child) as factory:
+            session.summarize("conversation")
+        receive = factory.call_args.args[0]
+
+        session._disconnected(session._generation, "original connection ended")
+        self.assertTrue(session.busy)
+        self.assertIs(session._summary, child)
+        child.close.assert_not_called()
+        self.assertFalse(any(kind == "state" and not data["busy"] for kind, data in self.events))
+
+        receive("assistant", {"item_id": "summary", "text": "finished summary"})
+        receive("state", {"busy": False, "status": "completed"})
+        self.assertFalse(session.busy)
+        self.assertTrue(any(kind == "summary" and "finished summary" in data["text"]
+                            for kind, data in self.events))
+        child.close.assert_called_once_with(wait=False)
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

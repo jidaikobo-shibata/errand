@@ -1077,7 +1077,7 @@ class Conversation(Gtk.Box):
             self.status.set_text('要約しました。')
         elif kind in {"delta", "assistant"}:
             if data['text'] and self._response_timing:
-                self._response_timing.text_received(time.monotonic())
+                self._response_timing.text_received(data.get('received_at', time.monotonic()))
             self.invalidate_summary()
             item_id = data["item_id"]
             content = self.messages.get(item_id)
@@ -1100,7 +1100,7 @@ class Conversation(Gtk.Box):
             if not busy and not data.get("idle_disconnect"):
                 self.pending_submission = None
                 if self._response_timing:
-                    self._response_timing.finish(time.monotonic(), data.get('status') or
+                    self._response_timing.finish(data.get('finished_at', time.monotonic()), data.get('status') or
                                                  ('failed' if self._response_failed else 'completed'))
                 self.update_copy_group(self._active_copy_group or [], complete=True)
             self.status.set_text(data["message"])

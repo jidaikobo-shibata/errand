@@ -82,6 +82,10 @@ class Session:
     def _emit(self, kind, generation=None, *, conversation_scoped=False, **data):
         generation = self._generation if generation is None else generation
 
+        if kind in {"delta", "assistant"}:
+            data["received_at"] = time.monotonic()
+        elif kind == "state" and not data["busy"] and not data.get("idle_disconnect"):
+            data["finished_at"] = time.monotonic()
         conversation_generation = self._conversation_generation
         transcript_event = conversation_scoped or kind in {"user", "submitted", "delta", "assistant"}
         summary_token = self._summary_result_token if kind == "summary" else None

@@ -33,8 +33,8 @@ def check():
         assert user_message.get_first_child().get_next_sibling() is user_message.get_last_child()
         assert 'last' in view.conversation_text()
         view.event('user', {'text': '時間も計測', 'started_at': 100})
-        with patch('chat_foundation.gtk.conversation.time.monotonic', return_value=103.2):
-            view.event('delta', {'item_id': 'streaming', 'text': '生成途中'})
+        with patch('chat_foundation.gtk.conversation.time.monotonic', return_value=500):
+            view.event('delta', {'item_id': 'streaming', 'text': '生成途中', 'received_at': 103.2})
         streaming = view.messages['streaming']
         assert not streaming.message_copy_button.get_visible()
         view.event('assistant', {'item_id': 'streaming', 'text': '生成完了'})
@@ -45,8 +45,10 @@ def check():
         assert not final.message_copy_button.get_visible()
         view.event('assistant', {'item_id': 'final', 'text': '| A | B |\n| --- | --- |\n| x | y |'})
         assert not final.message_copy_button.get_visible()
-        with patch('chat_foundation.gtk.conversation.time.monotonic', return_value=112.3):
-            view.event('state', {'busy': False, 'message': '入力を待っています。', 'status': 'completed'})
+        with patch('chat_foundation.gtk.conversation.time.monotonic', return_value=600):
+            view.event('state', {'busy': False, 'message': '入力を待っています。',
+                                 'status': 'completed', 'finished_at': 112.3})
+        view.event('state', {'busy': False, 'message': '再接続を待っています。', 'idle_disconnect': True})
         assert not streaming.message_copy_button.get_visible()
         assert final.message_copy_button.get_visible()
         assert final.timing_label.get_visible()

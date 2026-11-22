@@ -183,6 +183,9 @@ def run(_):
         assert view.prompt_input.pending is None
         view.prompt_input.paste(stalled)
         request = view.prompt_input.pending
+        for mark in (buffer.get_insert(), buffer.get_selection_bound()):
+            buffer.move_mark(mark, buffer.get_iter_at_mark(mark))
+        assert not request.is_cancelled() and view.prompt_input.pending is request
         buffer.place_cursor(buffer.get_start_iter())
         assert request.is_cancelled() and view.prompt_input.pending is None
         # Exercise the middle-click handler with the primary clipboard.
@@ -250,6 +253,9 @@ def run(_):
         buffer.select_range(buffer.get_iter_at_offset(99_999), buffer.get_end_iter())
         with patch.object(view.prompt_input, 'offset_at', return_value=99_999):
             view.prompt_input.capture_drag_selection(None, 1, x, y)
+        for mark in (buffer.get_insert(), buffer.get_selection_bound()):
+            buffer.move_mark(mark, buffer.get_iter_at_mark(mark))
+        assert view.prompt_input.drag_selection_is_current()
         local = Mock()
         local.get_actions.return_value = Gdk.DragAction.MOVE
         local.get_drag.return_value.get_selected_action.return_value = Gdk.DragAction.MOVE

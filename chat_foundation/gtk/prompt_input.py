@@ -29,6 +29,7 @@ class PromptInput:
         self.explicit_deletion_depth = 0
         buffer = self.buffer = view.get_buffer()
         buffer._prompt_input = ref(self)
+        self.mark_offsets = self.cursor_offsets(buffer)
         self.insertion_guard = buffer.connect("insert-text", self.check_insertion)
         self.deletion_guard = buffer.connect("delete-range", self.check_deletion)
         buffer.connect("changed", self.buffer_changed)
@@ -70,9 +71,17 @@ class PromptInput:
         self.report_limit()
         return False
 
+    @staticmethod
+    def cursor_offsets(buffer):
+        return tuple(buffer.get_iter_at_mark(mark).get_offset()
+                     for mark in (buffer.get_insert(), buffer.get_selection_bound()))
+
     def mark_changed(self, buffer, _location, mark):
         if mark in (buffer.get_insert(), buffer.get_selection_bound()):
-            self.invalidate()
+            offsets = self.cursor_offsets(buffer)
+            if offsets != self.mark_offsets:
+                self.mark_offsets = offsets
+                self.invalidate()
 
     def invalidate(self, *_):
         self.revision += 1
@@ -115,7 +124,8 @@ class PromptInput:
     def end_user_action(self, _buffer):
         self.user_action = False
 
-    def buffer_changed(self, *_):
+    def buffer_changed(self, buffer):
+        self.mark_offsets = self.cursor_offsets(buffer)
         self.clear_replaced_selection()
         self.invalidate()
 

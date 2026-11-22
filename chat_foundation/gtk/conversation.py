@@ -736,8 +736,9 @@ class Conversation(Gtk.Box):
         expander.set_child(detail_scroll)
         box.append(expander)
 
-    def add_message(self, heading, text, markdown=False, complete=True):
-        self.invalidate_summary()
+    def add_message(self, heading, text, markdown=False, complete=True, *, preserve_summary=False):
+        if not preserve_summary:
+            self.invalidate_summary()
         if heading == 'あなた':
             self._active_copy_group = None
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -1093,7 +1094,7 @@ class Conversation(Gtk.Box):
             self.status.set_text(("完了: " if data["completed"] else "実行: ") + description)
         elif kind == "error":
             self._response_failed = True
-            self.add_message("エラー", data["message"])
+            self.add_message("エラー", data["message"], preserve_summary=data.get("preserve_summary", False))
         elif kind == "state":
             busy = data["busy"]
             if not busy:

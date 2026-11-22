@@ -40,6 +40,8 @@ def tick():
             assert view.summary_copy_button.get_visible()
             assert view.summary_copy_button.get_parent() is view.status_row
             original = view.summary_text
+            view.event("error", {"message": "元の接続が切れました。", "preserve_summary": True})
+            assert view.summary_text == original
             other = app.window.new_tab()
             assert other.summary_text is None
             assert not other.summary_copy_button.get_visible()

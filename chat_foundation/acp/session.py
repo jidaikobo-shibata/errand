@@ -68,6 +68,7 @@ class Session:
         self._failed_server = None
         self._deferred_finish = None
         self._summary = None
+        self._summary_result_token = None
 
     @property
     def busy(self):
@@ -79,8 +80,13 @@ class Session:
     def _emit(self, kind, generation=None, **data):
         generation = self._generation if generation is None else generation
 
+        summary_token = self._summary_result_token if kind == "summary" else None
+
         def deliver():
-            if self._current(generation):
+            current = generation == self._generation
+            if summary_token is not None:
+                current = summary_token is self._summary_result_token
+            if not self._closed and current:
                 self.emit(kind, data)
             return False
 
@@ -226,6 +232,7 @@ class Session:
             if not any(entry['model'] == model for entry in self._models) or effort is not None:
                 raise RpcError('利用可能なモデルを選んでください。')
             self._busy = True
+            self._summary_result_token = None
             self._attached_paths = tuple(paths)
             self._interrupt_requested = False
             self._text = ''
@@ -557,7 +564,8 @@ class Session:
             old = self._detach_connection()
             self._generation += 1
             self._background_cleanup(lambda: self._stop_connection(old))
-            self._emit('error', message=f'{self.assistant_name}との接続が切れました。次の送信で新しい会話を開始します。')
+            self._emit('error', preserve_summary=True,
+                       message=f'{self.assistant_name}との接続が切れました。次の送信で新しい会話を開始します。')
             if summarizing:
                 self._emit('state', busy=True, message='引き継ぎ用の要約を作成中…')
             else:
@@ -568,6 +576,7 @@ class Session:
             if self._busy or self._loading_models:
                 raise RpcError('実行中の処理を終えてから、新しいお願いを始めてください。')
             self._generation += 1
+            self._summary_result_token = None
             self._tools.clear()
             self._text = ''
             old = self._detach_connection()
@@ -615,6 +624,7 @@ class Session:
                               file_uri=self.file_uri, mode_notice_filter=self.mode_notice_filter)
             summary._models = self._models
             self._summary = summary
+            self._summary_result_token = object()
             self._busy = True
             try:
                 summary.send('次の会話を要約してください。\n\n' + conversation, model, effort)

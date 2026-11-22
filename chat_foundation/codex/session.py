@@ -36,6 +36,7 @@ class Session:
         self.resolve_codex = resolve_codex
         self.scratch_prefix = scratch_prefix
         self._summary = None
+        self._summary_result_token = None
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="errand")
         self._lock = threading.RLock()
         self._stop_changed = threading.Condition(self._lock)
@@ -77,8 +78,13 @@ class Session:
     def _emit(self, kind, **data):
         generation = self._generation
 
+        summary_token = self._summary_result_token if kind == "summary" else None
+
         def deliver():
-            if not self._closed and (kind.startswith("models") or generation == self._generation):
+            current = kind.startswith("models") or generation == self._generation
+            if summary_token is not None:
+                current = summary_token is self._summary_result_token
+            if not self._closed and current:
                 self.emit(kind, data)
             return False
 
@@ -207,6 +213,7 @@ class Session:
             if self._failed_servers:
                 raise RpcError(STOP_FAILED)
             self._submission_id += 1
+            self._summary_result_token = None
             self._items.clear()
             self._model, self._effort = model, effort
             self._busy = True
@@ -555,7 +562,7 @@ class Session:
             self._items.clear()
             self._mcp_confirmations.clear()
             self._emit("requests_clear")
-            self._emit("error", message=error)
+            self._emit("error", message=error, preserve_summary=True)
             if self._summary is not None:
                 self._emit("state", busy=True, message="引き継ぎ用の要約を作成中…")
             else:
@@ -638,6 +645,7 @@ class Session:
                               resolve_codex=self.resolve_codex, scratch_prefix=self.scratch_prefix)
             summary._models = self._models
             self._summary = summary
+            self._summary_result_token = object()
             self._busy = True
             try:
                 summary.send("次の会話を新しいCodexスレッドへ引き継ぐために要約してください。\n\n" + conversation,
@@ -659,6 +667,7 @@ class Session:
             if self._busy:
                 raise RpcError("実行中のお願いを中断してから、新しいお願いを始めてください。")
             self._generation += 1
+            self._summary_result_token = None
             self._early_requests.clear()
             old, self._server = self._server, None
             if old:

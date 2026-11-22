@@ -432,6 +432,33 @@ class SessionTests(unittest.TestCase):
         session.interrupt()
         child.interrupt.assert_called_once_with()
 
+    def test_queued_summary_survives_disconnect_but_not_reset(self):
+        session = self.session
+        deliveries = []
+        session.dispatch = deliveries.append
+
+        def queue_summary():
+            child = Mock()
+            session._server = Mock()
+            with patch("chat_foundation.codex.session.Session", return_value=child) as factory:
+                session.summarize("conversation")
+            receive = factory.call_args.args[0]
+            receive("assistant", {"item_id": "summary", "text": "finished summary"})
+            receive("state", {"busy": False, "status": "completed"})
+
+        queue_summary()
+        session._disconnected(session._generation, "old source ended")
+        for deliver in deliveries:
+            deliver()
+        self.assertEqual(sum(kind == "summary" for kind, _ in self.events), 1)
+
+        deliveries.clear()
+        queue_summary()
+        session.reset()
+        for deliver in deliveries:
+            deliver()
+        self.assertEqual(sum(kind == "summary" for kind, _ in self.events), 1)
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

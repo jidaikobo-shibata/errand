@@ -337,10 +337,26 @@ def run(_):
         session.send.assert_not_called()
         assert '変換を確定' in view.status.get_text()
         view.input.emit('preedit-changed', '')
+        buffer.set_text('依頼')
+        source = Mock()
+        stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new('本文'.encode('utf-8')))
+        source.read_finish.return_value = (stream, 'text/plain')
+        view.prompt_input.read_text(source)
+        view.send_button.emit('clicked')
+        view.send(None)
+        session.send.assert_not_called()
+        assert '入力欄に反映' in view.status.get_text()
+        source.read_async.call_args.args[-1](source, None)
+        deadline = time.monotonic() + 3
+        while view.prompt_input.pending is not None:
+            if time.monotonic() > deadline:
+                raise AssertionError('Pending paste did not complete')
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.001)
         view.navigate_messages('first')
         assert not view._follow_bottom
         view.send(None)
-        session.send.assert_called_once()
+        session.send.assert_called_once_with('依頼本文', model='test-model', effort=None)
         assert view._follow_bottom
         assert view._navigation_index is None
         assert view._highlight_widget is None

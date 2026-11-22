@@ -559,7 +559,7 @@ class Session:
         with self._lock:
             summarizing = self._summary is not None
             if (not self._current(generation) or (self._busy and not summarizing)
-                    or self._loading_models or not self._server):
+                    or (self._loading_models and self._session_id is None) or not self._server):
                 return
             old = self._detach_connection()
             self._generation += 1

@@ -637,6 +637,32 @@ class ACPTests(unittest.TestCase):
         self.assertIsNot(session._server, original)
         self.assertEqual(len(launches), 2)
 
+    def test_cached_model_delivery_does_not_hide_source_disconnect(self):
+        session, events, launches = self.make_session()
+        original = session._server
+        child = Mock()
+        with patch('chat_foundation.acp.session.Session', return_value=child) as factory:
+            session.summarize('conversation')
+        receive = factory.call_args.args[0]
+        record = session.emit
+
+        def disconnect_on_models(kind, data):
+            if kind == 'models':
+                session._disconnected(session._generation)
+            record(kind, data)
+
+        with patch.object(session, 'emit', side_effect=disconnect_on_models):
+            self.assertTrue(session.load_models())
+            self.until(lambda: not session._loading_models)
+        self.assertIsNone(session._server)
+        self.assertTrue(session.busy)
+        receive('assistant', {'text': 'finished summary'})
+        receive('state', {'busy': False, 'status': 'completed'})
+        session.send('next')
+        self.until(lambda: not session.busy)
+        self.assertEqual(len(launches), 2)
+        self.assertIsNot(session._server, original)
+
     def test_summary_reserves_tab_and_ignores_a_second_completion(self):
         session, events, _ = self.make_session()
         child = Mock()

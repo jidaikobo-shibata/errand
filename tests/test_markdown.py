@@ -64,6 +64,11 @@ class MarkdownTests(unittest.TestCase):
         self.assertEqual(blocks("```\n| A | B |\n| --- | --- |\n``` ")[0].kind, "code")
         self.assertEqual(blocks("| A | B |\n| -- | -- |\n")[0].kind, "text")
 
+    def test_table_final_separator_after_literal_backslash(self):
+        table, = blocks(r"| A | tail\\|" + "\n| --- | --- |\n" + r"| one | a\||")
+        self.assertEqual(table.kind, "table")
+        self.assertEqual(table.rows, (("A", r"tail\\"), ("one", "a|")))
+
     def test_headings_lists_and_emphasis(self):
         root = parsed("# 題名\n\n- **太字**と*斜体*\n  - 子項目\n1. `code`\n> 引用\n~~削除~~")
         self.assertEqual(root.find("span").get("weight"), "bold")

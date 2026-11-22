@@ -51,8 +51,6 @@ def table_cells(line):
     line = line.strip()
     if line.startswith("|"):
         line = line[1:]
-    if line.endswith("|") and not line.endswith("\\|"):
-        line = line[:-1]
     cells, cell, escaped, fence = [], [], False, 0
     index = 0
     while index < len(line):
@@ -72,6 +70,8 @@ def table_cells(line):
             index = end - 1
         elif char == "|" and not fence:
             cells.append("".join(cell).strip())
+            if index == len(line) - 1:
+                return cells
             cell = []
         else:
             cell.append(char)

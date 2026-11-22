@@ -92,7 +92,7 @@ class BookmarkMenu(Gtk.MenuButton):
     def edit(self, item=None, text='', parent=None, updated=None):
         self.menu.popdown()
         dialog = Adw.Window(title='定番のお願いを編集' if item else '定番のお願いを保存',
-                            transient_for=parent or self.view.owner, modal=True,
+                            application=self.view.app, transient_for=parent or self.view.owner, modal=True,
                             default_width=480, default_height=400)
         dialog.add_css_class('errand-window')
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,

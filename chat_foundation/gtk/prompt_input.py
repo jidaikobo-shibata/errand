@@ -15,6 +15,11 @@ TEXT_FORMATS = ("text/plain;charset=utf-8", "UTF8_STRING", "text/plain")
 class PromptTextView(Gtk.TextView):
     """Use the same explicit delete path for the context menu and keyboard."""
 
+    def is_composing(self):
+        tracker_ref = getattr(self.get_buffer(), "_prompt_input", None)
+        tracker = tracker_ref() if tracker_ref is not None else None
+        return tracker is not None and tracker.preediting
+
     def delete_selection_action(self, _name, _parameter):
         if self.get_editable() and self.get_buffer().get_has_selection():
             self.emit("delete-from-cursor", Gtk.DeleteType.CHARS, 1)

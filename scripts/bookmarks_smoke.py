@@ -152,6 +152,22 @@ def check():
             busy_view.session._busy = False
         new = app.window.current.bookmark_button
         dialog, name, editor, save, error = new.edit(text='翻訳してください。')
+        assert dialog.get_application() is app
+        with patch.object(app, 'get_active_window', return_value=dialog):
+            for field in (name, editor):
+                dialog.set_focus(field)
+                for action_name, owner, callback in (
+                        ('preferences', app, 'open_preferences'),
+                        ('quit', app.window, 'quit_application')):
+                    action = Gio.SimpleAction.new(action_name, None)
+                    action.connect('activate', app.run_application_menu_action)
+                    with patch.object(owner, callback) as handler:
+                        field.emit('preedit-changed', '変換中')
+                        action.activate(None)
+                        handler.assert_not_called()
+                        field.emit('preedit-changed', '')
+                        action.activate(None)
+                        handler.assert_called_once_with()
         editor_buffer = editor.get_buffer()
         original = editor_buffer.get_char_count()
         editor_buffer.insert_at_cursor('行\n' * 2_000)

@@ -23,6 +23,7 @@ from .product import ERRAND, STARTUP_TIPS
 
 
 # Preserve existing import paths for callers and smoke checks.
+from chat_foundation.gtk.prompt_input import PromptTextView
 from chat_foundation.gtk.conversation import Conversation, label, status_label, effort_title
 
 
@@ -108,7 +109,7 @@ class Window(Adw.ApplicationWindow):
 
     def prompt_is_composing(self):
         return (self.current is not None and self.get_focus() is self.current.input
-                and self.current.prompt_input.preediting)
+                and self.current.input.is_composing())
 
     def key(self, controller, keyval, keycode, state):
         modifiers = state & Gtk.accelerator_get_default_mod_mask()
@@ -298,7 +299,9 @@ class Application(Adw.Application):
             self.connect("startup", lambda _: self.set_menubar(menu))
 
     def run_application_menu_action(self, action, _parameter):
-        if self.window is not None and self.window.prompt_is_composing():
+        window = self.get_active_window() or self.window
+        focus = window.get_focus() if window is not None else None
+        if isinstance(focus, PromptTextView) and focus.is_composing():
             return
         if action.get_name() == 'preferences':
             self.open_preferences()

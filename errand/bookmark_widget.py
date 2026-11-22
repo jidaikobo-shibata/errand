@@ -1,8 +1,9 @@
 """Accessible bookmark menu and local prompt editors, without auto-submission."""
 from gi.repository import Adw, GLib, Gtk, Pango
 
-from chat_foundation.core.prompt_limits import PROMPT_LIMIT_MESSAGE, fits_prompt
+from chat_foundation.core.prompt_limits import PROMPT_LIMIT_MESSAGE, fits_prompt, prompt_lines
 from chat_foundation.gtk.prompt_input import PromptInput, PromptTextView
+from .bookmarks import MAX_BOOKMARK_NAME_CHARACTERS
 
 
 class BookmarkMenu(Gtk.MenuButton):
@@ -81,20 +82,22 @@ class BookmarkMenu(Gtk.MenuButton):
         dialog.add_css_class('errand-window')
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                        margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
-        name = Adw.EntryRow(title='名前')
-        name_preediting = False
-
-        def name_preedit_changed(_entry, text):
-            nonlocal name_preediting
-            name_preediting = bool(text)
-
-        entry = name.get_delegate()
-        if isinstance(entry, Gtk.Text):
-            entry.connect('preedit-changed', name_preedit_changed)
-        name.set_text(item['name'] if item else '')
+        name = PromptTextView(wrap_mode=Gtk.WrapMode.NONE, accepts_tab=False)
+        name.update_property([Gtk.AccessibleProperty.LABEL], ['名前'])
+        name_buffer = name.get_buffer()
+        name_buffer.set_text(item['name'] if item else '')
+        name_scroll = Gtk.ScrolledWindow(hexpand=True, valign=Gtk.Align.CENTER,
+                                        min_content_height=30, max_content_height=80,
+                                        propagate_natural_height=True,
+                                        hscrollbar_policy=Gtk.PolicyType.EXTERNAL,
+                                        vscrollbar_policy=Gtk.PolicyType.AUTOMATIC)
+        name_scroll.set_child(name)
+        name_row = Adw.ActionRow(title='名前')
+        name_row.add_suffix(name_scroll)
+        name_row.set_activatable_widget(name)
         name_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         name_list.add_css_class('boxed-list')
-        name_list.append(name)
+        name_list.append(name_row)
         body.append(name_list)
         label = Gtk.Label(label='依頼文', xalign=0)
         body.append(label)
@@ -112,6 +115,11 @@ class BookmarkMenu(Gtk.MenuButton):
         error = Gtk.Label(wrap=True, xalign=0)
         body.append(error)
         prompt_input = PromptInput(editor, lambda: error.set_text(PROMPT_LIMIT_MESSAGE), error.set_text)
+        name_input = PromptInput(
+            name, lambda: error.set_text('名前は改行なしで100文字まで入力できます。'), error.set_text,
+            accepts_text=lambda value: len(value) <= MAX_BOOKMARK_NAME_CHARACTERS
+            and len(prompt_lines(value)) == 1,
+            max_read_bytes=4 * MAX_BOOKMARK_NAME_CHARACTERS)
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         cancel = Gtk.Button(label='キャンセル')
         cancel.connect('clicked', lambda _: dialog.close())
@@ -119,14 +127,14 @@ class BookmarkMenu(Gtk.MenuButton):
         save = Gtk.Button(label='保存', focus_on_click=False)
         save.add_css_class('suggested-action')
         def accept(_):
-            if name_preediting:
-                error.set_text('名前の変換を確定してから保存してください。')
+            if not name_input.ready_for("保存"):
                 return
             if not prompt_input.ready_for("保存"):
                 return
             buffer = editor.get_buffer()
             try:
-                self.store.save(name.get_text(), buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True),
+                self.store.save(name_buffer.get_text(name_buffer.get_start_iter(), name_buffer.get_end_iter(), True),
+                                buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True),
                                 item['id'] if item else None)
             except (ValueError, OSError) as exc:
                 error.set_text(str(exc))

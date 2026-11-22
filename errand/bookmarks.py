@@ -8,6 +8,9 @@ from uuid import uuid4
 from chat_foundation.core.prompt_limits import PROMPT_LIMIT_MESSAGE, fits_prompt
 
 
+MAX_BOOKMARK_NAME_CHARACTERS = 100
+
+
 def valid_text(value):
     # GTK strings are UTF-8 and NUL-terminated. Reject values that would
     # be truncated or fail conversion when passed to widgets.
@@ -32,7 +35,7 @@ def validate(items):
         if not all(valid_text(value) for value in (key, name, text)):
             raise ValueError('名前や依頼文に、表示できない文字が含まれています。')
         if (not key or key in seen
-                or not name.strip() or len(name) > 100
+                or not name.strip() or len(name) > MAX_BOOKMARK_NAME_CHARACTERS
                 or not text.strip() or len(text) > 100000):
             raise ValueError('名前は1〜100文字、依頼文は1〜100000文字で入力してください。')
         seen.add(key)

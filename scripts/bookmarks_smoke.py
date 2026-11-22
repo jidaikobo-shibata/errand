@@ -72,19 +72,28 @@ def check():
         assert dialog.has_css_class('errand-window')
         save.emit('clicked')
         assert error.get_text() and len(app.bookmarks.items) == 1
-        name.set_text('翻訳')
+        name.get_buffer().set_text('翻訳')
+        name_buffer = name.get_buffer()
+        name_buffer.select_range(name_buffer.get_start_iter(), name_buffer.get_end_iter())
+        name_input = name_buffer._prompt_input()
+        assert not name_input.insert_pasted_prompt('あ' * 101, name_input.revision)
+        assert name_buffer.get_has_selection()
+        assert name_buffer.get_text(name_buffer.get_start_iter(), name_buffer.get_end_iter(), True) == '翻訳'
+        assert '100文字' in error.get_text()
+        assert name_input.insert_pasted_prompt('あ' * 100, name_input.revision)
+        assert name_buffer.get_char_count() == 100
+        name_buffer.set_text('翻訳')
         save.emit('clicked')
         assert len(app.bookmarks.items) == 2
         assert app.bookmarks.items[-1]['text'] == '翻訳してください。'
         dialog, name, editor, save, error = new.edit(app.bookmarks.items[0])
-        name.set_text('納品前の確認')
+        name.get_buffer().set_text('納品前の確認')
         assert not save.get_focus_on_click()
-        entry = name.get_delegate()
-        entry.emit('preedit-changed', '変換中')
+        name.emit('preedit-changed', '変換中')
         save.emit('clicked')
-        assert dialog.get_visible() and '名前の変換を確定' in error.get_text()
+        assert dialog.get_visible() and '変換を確定' in error.get_text()
         assert app.bookmarks.items[0]['name'] == '納品前チェック'
-        entry.emit('preedit-changed', '')
+        name.emit('preedit-changed', '')
         editor.emit('preedit-changed', '変換中')
         save.emit('clicked')
         assert dialog.get_visible() and '変換を確定' in error.get_text()

@@ -24,10 +24,13 @@ PromptTextView.install_action("selection.delete", None, PromptTextView.delete_se
 
 
 class PromptInput:
-    def __init__(self, view, report_limit, report_error):
+    def __init__(self, view, report_limit, report_error, *, accepts_text=fits_prompt,
+                 max_read_bytes=MAX_PASTE_BYTES):
         self.view = view
         self.report_limit = report_limit
         self.report_error = report_error
+        self.accepts_text = accepts_text
+        self.max_read_bytes = max_read_bytes
         self.pending = None
         self.pending_drop = None
         self.timeout = None
@@ -90,7 +93,7 @@ class PromptInput:
         return True
 
     def fits(self, text):
-        if fits_prompt(text):
+        if self.accepts_text(text):
             return True
         self.report_limit()
         return False
@@ -380,7 +383,7 @@ class PromptInput:
             return self.deletion_fits(origin, *selection)
 
         def read_next(stream):
-            remaining = MAX_PASTE_BYTES + 1 - len(data)
+            remaining = self.max_read_bytes + 1 - len(data)
             stream.read_bytes_async(min(16384, remaining), GLib.PRIORITY_DEFAULT, cancel, chunk_ready)
 
         def chunk_ready(stream, result):
@@ -388,7 +391,7 @@ class PromptInput:
                 chunk = stream.read_bytes_finish(result).get_data()
                 if is_current() and chunk:
                     data.extend(chunk)
-                    if len(data) <= MAX_PASTE_BYTES:
+                    if len(data) <= self.max_read_bytes:
                         read_next(stream)
                         return
                     self.report_limit()

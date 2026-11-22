@@ -55,6 +55,8 @@ class Session:
         self._item_id = None
         self._prompt_future = None
         self._interrupt_requested = False
+        self._cancel_notice_turn = None
+        self._deferred_finish = None
         self._summary = None
 
     @property
@@ -265,13 +267,24 @@ class Session:
         with self._lock:
             if not self._current(generation):
                 return
+            turn_id = self._item_id
+            if turn_id is not None and self._cancel_notice_turn == turn_id:
+                self._deferred_finish = (generation, reason)
+                return
+            server, request_ids = self._take_permissions()
+        self._cancel_permissions(server, request_ids)
+        with self._lock:
+            if not self._current(generation) or self._item_id != turn_id:
+                return
+            if turn_id is not None and self._cancel_notice_turn == turn_id:
+                self._deferred_finish = (generation, reason)
+                return
             cancelled = self._interrupt_requested or reason == 'cancelled'
             status = 'interrupted' if cancelled else 'completed' if reason == 'end_turn' else 'incomplete'
             if reason == 'failed':
                 status = 'failed'
             if self._text:
                 self._emit('assistant', generation, item_id=self._item_id, text=self._text)
-            self._cancel_permissions()
             self._busy = False
             self._prompt_future = None
             self._emit('requests_clear', generation)
@@ -309,43 +322,46 @@ class Session:
     def _request(self, generation, message):
         with self._lock:
             server = self._server
-            if not server:
+            if not server or not self._current(generation):
                 return
-            params = message.get('params') or {}
-            if (not self._current(generation) or params.get('sessionId') != self._session_id
-                    or not self._busy or self._interrupt_requested):
-                if message.get('method') == 'session/request_permission':
-                    server.respond(message['id'], {'outcome': {'outcome': 'cancelled'}})
-                else:
-                    server.reject(message['id'])
-                return
-            if message.get('method') != 'session/request_permission':
-                server.reject(message['id'])
-                return
-            options = [option for option in params.get('options', [])
-                       if option.get('kind') in ('allow_once', 'reject_once') and isinstance(option.get('optionId'), str)]
-            if not any(option['kind'] == 'allow_once' for option in options):
-                server.respond(message['id'], {'outcome': {'outcome': 'cancelled'}})
-                self._emit('error', generation, message='今回だけ許可できない要求を拒否しました。')
-                return
-            tool = params.get('toolCall') or {}
-            details = {**self._tools.get(tool.get('toolCallId'), {}), **tool}
-            # Product-specific exceptions must identify the exact request and current input.
-            # Never bypass arbitrary CLI permission requests just because the mode is YOLO.
-            if self.permission_policy and self.permission_policy(
-                    details, self._attached_paths, self._active_mode):
-                option = next(option for option in options if option['kind'] == 'allow_once')
-                server.respond(message['id'], {'outcome': {
-                    'outcome': 'selected', 'optionId': option['optionId']}})
-                self._emit('progress', generation, item={
-                    'type': 'read', 'command': details.get('title', '添付ファイルの読み取り'),
-                    'details': details}, completed=True)
-                return
-            self._requests[message['id']] = options
-            self._emit('request', generation, request_id=message['id'], method='agent/permission', params={
-                'reason': details.get('title', 'この操作を今回だけ許可しますか？'),
-                'item': details, 'options': options,
-            })
+            method, request_id = message.get('method'), message['id']
+            if method == 'session/request_permission':
+                outcome, event = self._permission_request(generation, request_id, message.get('params') or {})
+        # The reader thread may need to write a reply. Keep the state lock
+        # available so close can stop the server even if its pipe is full.
+        if method != 'session/request_permission':
+            server.reject(request_id)
+        elif outcome is not None:
+            server.respond(request_id, {'outcome': outcome})
+            if event is not None:
+                kind, data = event
+                self._emit(kind, generation, **data)
+
+    def _permission_request(self, generation, request_id, params):
+        cancelled = {'outcome': 'cancelled'}
+        if params.get('sessionId') != self._session_id or not self._busy or self._interrupt_requested:
+            return cancelled, None
+        options = [option for option in params.get('options', [])
+                   if option.get('kind') in ('allow_once', 'reject_once') and isinstance(option.get('optionId'), str)]
+        if not any(option['kind'] == 'allow_once' for option in options):
+            return cancelled, ('error', {'message': '今回だけ許可できない要求を拒否しました。'})
+        tool = params.get('toolCall') or {}
+        details = {**self._tools.get(tool.get('toolCallId'), {}), **tool}
+        # Product-specific exceptions must identify the exact request and current input.
+        # Never bypass arbitrary CLI permission requests just because the mode is YOLO.
+        if self.permission_policy and self.permission_policy(
+                details, self._attached_paths, self._active_mode):
+            option = next(option for option in options if option['kind'] == 'allow_once')
+            event = ('progress', {'item': {
+                'type': 'read', 'command': details.get('title', '添付ファイルの読み取り'),
+                'details': details}, 'completed': True})
+            return {'outcome': 'selected', 'optionId': option['optionId']}, event
+        self._requests[request_id] = options
+        self._emit('request', generation, request_id=request_id, method='agent/permission', params={
+            'reason': details.get('title', 'この操作を今回だけ許可しますか？'),
+            'item': details, 'options': options,
+        })
+        return None, None
 
     def answer(self, request_id, result, remember=False):
         with self._lock:
@@ -358,37 +374,58 @@ class Session:
             cancel = result.get('cancel') is True
             if not cancel and option is None:
                 raise RpcError('要求に含まれる今回限りの選択肢を選んでください。')
-            outcome = {'outcome': 'cancelled'} if cancel else {'outcome': 'selected', 'optionId': option['optionId']}
-            self._server.respond(request_id, {'outcome': outcome})
-            self._requests.pop(request_id, None)
-        self._emit('request_resolved', request_id=request_id)
+            turn_id = self._item_id
+            if not cancel:
+                server, generation = self._server, self._generation
+                self._requests.pop(request_id)
+                self._pool.submit(self._answer_permission, server, generation, turn_id, request_id, option['optionId'])
         if cancel:
-            self.interrupt()
+            self.interrupt(expected_turn=turn_id)
         return True
 
-    def _cancel_permissions(self):
-        if self._server:
-            for request_id in list(self._requests):
+    def _answer_permission(self, server, generation, turn_id, request_id, option_id):
+        with self._lock:
+            if (not self._current(generation) or self._server is not server
+                    or self._item_id != turn_id or not self._busy or self._interrupt_requested):
+                return
+        try:
+            server.respond(request_id, {'outcome': {'outcome': 'selected', 'optionId': option_id}})
+        except Exception:
+            if self._current(generation):
+                self._dispose_connection(expected_turn=turn_id)
+            return
+        with self._lock:
+            if self._current(generation) and self._item_id == turn_id:
+                self._emit('request_resolved', generation, request_id=request_id)
+
+    def _take_permissions(self):
+        server, request_ids = self._server, tuple(self._requests)
+        self._requests.clear()
+        return server, request_ids
+
+    @staticmethod
+    def _cancel_permissions(server, request_ids):
+        if server:
+            for request_id in request_ids:
                 try:
-                    self._server.respond(request_id, {'outcome': {'outcome': 'cancelled'}})
+                    server.respond(request_id, {'outcome': {'outcome': 'cancelled'}})
                 except Exception:
                     pass
-        self._requests.clear()
 
-    def interrupt(self):
-        if self._summary:
+    def interrupt(self, *, expected_turn=None):
+        if self._summary and expected_turn is None:
             self._summary.interrupt()
             return
         with self._lock:
-            if not self._busy or self._interrupt_requested:
+            if (self._closed or not self._busy or self._interrupt_requested
+                    or (expected_turn is not None and self._item_id != expected_turn)):
                 return
             self._interrupt_requested = True
-            self._cancel_permissions()
             generation = self._generation
             turn_id = self._item_id
-        self._emit('requests_clear')
-        self._emit('state', busy=True, message='中断しています…')
-        self._pool.submit(self._interrupt, generation, turn_id)
+            self._emit('requests_clear', generation)
+            self._emit('state', generation, busy=True, message='中断しています…')
+            self._pool.submit(self._interrupt, generation, turn_id)
 
     def _interrupt(self, generation, turn_id):
         try:
@@ -397,16 +434,31 @@ class Session:
                         or not self._busy or not self._interrupt_requested):
                     return
                 future = self._prompt_future
-                if future is not None and self._server and self._session_id:
-                    self._server.notify('session/cancel', {'sessionId': self._session_id})
+                server, request_ids = self._take_permissions()
+                session_id = self._session_id
+                # Until the cancel is written, a completed prompt must not make
+                # the session available for a new turn on this connection.
+                if future is not None:
+                    self._cancel_notice_turn = turn_id
             if future is None:
-                # A write may be blocked before it can return its Future.
                 self._dispose_connection(expected_turn=turn_id)
             else:
+                self._cancel_permissions(server, request_ids)
+                if server and session_id and not future.done():
+                    server.notify('session/cancel', {'sessionId': session_id})
                 future.result(timeout=5)
         except Exception:
             if self._current(generation):
                 self._dispose_connection(expected_turn=turn_id)
+        finally:
+            with self._lock:
+                if turn_id is not None and self._cancel_notice_turn == turn_id:
+                    self._cancel_notice_turn = None
+                    completion, self._deferred_finish = self._deferred_finish, None
+                else:
+                    completion = None
+            if completion is not None:
+                self._finish(*completion)
 
     def _dispose_connection(self, expected_turn=None):
         with self._lock:

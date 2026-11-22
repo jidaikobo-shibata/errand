@@ -89,6 +89,51 @@ class ACPTests(unittest.TestCase):
                     release.set()
                     session.close()
 
+    def test_blocked_control_writes_do_not_prevent_close(self):
+        for operation in ('cancel', 'answer'):
+            with self.subTest(operation=operation):
+                entered, release = threading.Event(), threading.Event()
+                server = Mock()
+                server.close.side_effect = release.set
+
+                def blocked(*_):
+                    entered.set()
+                    release.wait(3)
+
+                server.notify.side_effect = server.respond.side_effect = blocked
+                session = Session(Mock(), dispatch=lambda fn: fn(), launch=Mock(),
+                                  instructions='work', summary_instructions='summary')
+                session._server = server
+                session._session_id = 'test-session'
+                session._item_id = 'test-turn'
+                session._busy = True
+                future = session._prompt_future = Future()
+                try:
+                    if operation == 'answer':
+                        session._requests[1] = [{'optionId': 'yes'}]
+                        self.assertTrue(session.answer(1, {'option_id': 'yes'}))
+                    else:
+                        session.interrupt()
+                    self.assertTrue(entered.wait(1))
+                    if operation == 'cancel':
+                        future.set_result({})
+                        session._finish(session._generation, 'end_turn')
+                        self.assertTrue(session.busy, 'next turn must wait for the cancel write')
+                    closer = threading.Thread(target=session.close, kwargs={'wait': False})
+                    closer.start()
+                    try:
+                        closer.join(timeout=1)
+                        self.assertFalse(closer.is_alive())
+                        self.assertTrue(release.wait(1))
+                    finally:
+                        release.set()
+                        closer.join(timeout=2)
+                finally:
+                    if not future.done():
+                        future.set_result({})
+                    release.set()
+                    session.close()
+
     def test_async_close_completes_before_interpreter_exits(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

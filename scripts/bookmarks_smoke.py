@@ -104,8 +104,25 @@ def check():
             key_text.emit('preedit-changed', '')
             prefs.key_entry.set_text('test-prefix-completed')
             prefs.key_save.emit('clicked')
+            with patch.object(app, 'quit') as quit_app, patch.object(app, 'save_preferences') as save_settings:
+                prefs.close()
+                prefs.save_button.emit('clicked')
+                app.window.quit_application()
+                assert prefs.get_visible() and app.preferences is prefs and not prefs._key_closed
+                quit_app.assert_not_called()
+                save_settings.assert_not_called()
             worker.call_args.kwargs['target']()
             fake_store.save.assert_called_once_with('test-prefix-completed')
+        deadline = time.monotonic() + 3
+        while prefs._key_busy:
+            if time.monotonic() > deadline:
+                raise AssertionError('Key write result did not arrive')
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.001)
+        assert '保存済み' in prefs.key_status.get_subtitle()
+        with patch.object(app, 'quit') as quit_app:
+            app.window.quit_application()
+            quit_app.assert_called_once_with()
         assert prefs.get_application() is app
         assert not prefs.save_button.get_focus_on_click()
         path_entry = prefs.path.get_delegate()

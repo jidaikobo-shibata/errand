@@ -74,7 +74,7 @@ class Preferences(Adw.PreferencesWindow):
         from .secret_store import SecretStore
         self.credential_store = getattr(app.services, 'credential_store', None) or SecretStore(
             app.product.application_id, isolated=app.settings.isolated)
-        self._key_closed = self._key_busy = False
+        self._key_closed = self._key_busy = self._key_write_pending = False
         self._key_saved = False
         self.key_entry = Adw.PasswordEntryRow(title='APIキー')
         self._key_preediting = False
@@ -205,7 +205,15 @@ class Preferences(Adw.PreferencesWindow):
             self.shortcut_overrides.pop(action, None)
             self.shortcut_rows[action].set_subtitle(self.row_label(action))
 
+    def wait_for_key_write(self):
+        if not self._key_write_pending:
+            return False
+        self.add_toast(Adw.Toast(title='APIキーの保存・削除が終わるまでお待ちください。'))
+        return True
+
     def key_closed(self, *_):
+        if self.wait_for_key_write():
+            return True
         self._key_closed = True
         self.key_entry.set_text('')
         return False
@@ -226,6 +234,7 @@ class Preferences(Adw.PreferencesWindow):
             return
         key = self.key_entry.get_text() if action == 'save' else None
         self._key_busy = True
+        self._key_write_pending = action in ('save', 'delete')
         self.key_status.set_subtitle('OSの保管庫にアクセスしています…')
         self.update_key_controls()
 
@@ -248,7 +257,7 @@ class Preferences(Adw.PreferencesWindow):
         def finish(saved, error):
             if self._key_closed:
                 return False
-            self._key_busy = False
+            self._key_busy = self._key_write_pending = False
             self._key_saved = saved
             if not error:
                 self.key_entry.set_text('')
@@ -293,6 +302,8 @@ class Preferences(Adw.PreferencesWindow):
         return bool(self.composing_paths)
 
     def save(self, *_):
+        if self.wait_for_key_write():
+            return
         if self.path_is_composing():
             message = 'パスの変換を確定してから保存してください。'
             self.message.set_text(message)

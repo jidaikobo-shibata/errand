@@ -206,6 +206,8 @@ class Window(Adw.ApplicationWindow):
                     GLib.idle_add(self.current.focus_input)
 
     def quit_application(self):
+        if self.app.wait_for_credential_write():
+            return
         if not any(conversation.session.busy for conversation in self.conversations):
             self.app.quit()
             return
@@ -219,7 +221,7 @@ class Window(Adw.ApplicationWindow):
         self.close_dialog = dialog
         def respond(_, response):
             self.close_dialog = None
-            if response == "quit":
+            if response == "quit" and not self.app.wait_for_credential_write():
                 self.app.quit()
         dialog.connect("response", respond)
         dialog.present(self)
@@ -297,6 +299,12 @@ class Application(Adw.Application):
             application_menu.append(f"{product.name}を終了", "app.quit")
             menu.append_submenu(product.name, application_menu)
             self.connect("startup", lambda _: self.set_menubar(menu))
+
+    def wait_for_credential_write(self):
+        if self.preferences is not None and self.preferences.wait_for_key_write():
+            self.preferences.present()
+            return True
+        return False
 
     def run_application_menu_action(self, action, _parameter):
         window = self.get_active_window() or self.window

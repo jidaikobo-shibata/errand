@@ -82,6 +82,15 @@ class BookmarkMenu(Gtk.MenuButton):
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
                        margin_top=16, margin_bottom=16, margin_start=16, margin_end=16)
         name = Adw.EntryRow(title='名前')
+        name_preediting = False
+
+        def name_preedit_changed(_entry, text):
+            nonlocal name_preediting
+            name_preediting = bool(text)
+
+        entry = name.get_delegate()
+        if isinstance(entry, Gtk.Text):
+            entry.connect('preedit-changed', name_preedit_changed)
         name.set_text(item['name'] if item else '')
         name_list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         name_list.add_css_class('boxed-list')
@@ -110,6 +119,9 @@ class BookmarkMenu(Gtk.MenuButton):
         save = Gtk.Button(label='保存', focus_on_click=False)
         save.add_css_class('suggested-action')
         def accept(_):
+            if name_preediting:
+                error.set_text('名前の変換を確定してから保存してください。')
+                return
             if not prompt_input.ready_for("保存"):
                 return
             buffer = editor.get_buffer()

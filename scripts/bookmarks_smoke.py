@@ -79,6 +79,12 @@ def check():
         dialog, name, editor, save, error = new.edit(app.bookmarks.items[0])
         name.set_text('納品前の確認')
         assert not save.get_focus_on_click()
+        entry = name.get_delegate()
+        entry.emit('preedit-changed', '変換中')
+        save.emit('clicked')
+        assert dialog.get_visible() and '名前の変換を確定' in error.get_text()
+        assert app.bookmarks.items[0]['name'] == '納品前チェック'
+        entry.emit('preedit-changed', '')
         editor.emit('preedit-changed', '変換中')
         save.emit('clicked')
         assert dialog.get_visible() and '変換を確定' in error.get_text()

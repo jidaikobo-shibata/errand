@@ -175,10 +175,10 @@ class SessionTests(unittest.TestCase):
                     session._event(generation, {"method": "serverRequest/resolved",
                                                 "params": {"requestId": "approval"}})
 
-                def request(generation, message, *, replay=False):
-                    if replay:
+                def request(generation, message, *, replay_submission=None):
+                    if replay_submission is not None:
                         resolve()
-                    return original_request(generation, message, replay=replay)
+                    return original_request(generation, message, replay_submission=replay_submission)
 
                 def start(*_):
                     original_request(generation, approval)
@@ -219,6 +219,41 @@ class SessionTests(unittest.TestCase):
         submit.assert_called_once()
         self.assertIs(session._server, server)
         self.assertTrue(session.busy)
+        server.close.assert_not_called()
+
+    def test_old_approval_replay_cannot_be_adopted_by_next_submission(self):
+        session = self.session
+        server = Mock()
+        session._server, session._thread_id, session._busy = server, "thread", True
+
+        def start(*_):
+            response = Future()
+            if session._submission_id == 0:
+                for request_id in ("old-1", "old-2"):
+                    session._request(0, {"id": request_id, "method": "item/commandExecution/requestApproval",
+                                         "params": {"threadId": "thread", "turnId": "old"}})
+                response.set_result({"turn": {"id": "old", "status": "completed"}})
+            else:
+                response.set_result({"turn": {"id": "new", "status": "inProgress"}})
+            return response
+
+        def reject(request_id):
+            if request_id == "old-1":
+                session.send("next")
+                session._starting_turn = True
+            else:
+                raise OSError("old reply failed")
+
+        server.request.side_effect = start
+        server.reject.side_effect = reject
+        with patch.object(session._pool, "submit"):
+            session._send(0, "first")
+        self.assertFalse(session._early_requests)
+        session._send(0, "next", 1)
+        self.assertEqual(session._turn_id, "new")
+        self.assertIs(session._server, server)
+        self.assertTrue(session.busy)
+        self.assertEqual([call.args[0] for call in server.reject.call_args_list], ["old-1", "old-2"])
         server.close.assert_not_called()
 
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):

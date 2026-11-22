@@ -300,7 +300,8 @@ class Session:
                 self._starting_turn = False
                 completion = self._early_completions.get(turn_id)
                 self._early_completions.clear()
-                early_requests = tuple(self._early_requests.values())
+                early_requests = [message for owner, message in self._early_requests.values()
+                                  if owner == submission_id]
                 self._turn_id = turn_id
                 self._emit("submitted", text=text)
                 updates, self._early_updates = self._early_updates, []
@@ -312,12 +313,17 @@ class Session:
                     self._emit("state", busy=True, message="実行中…")
                 interrupt = self._busy and self._interrupt_requested
             for request in early_requests:
-                self._request(generation, request, replay=True)
+                self._request(generation, request, replay_submission=submission_id)
             if interrupt:
                 self._interrupt(generation, submission_id)
         except Exception as error:
             with self._lock:
-                if not self._current(generation) or submission_id != self._submission_id:
+                if not self._current(generation):
+                    return
+                if submission_id != self._submission_id:
+                    for request_id, (owner, _) in tuple(self._early_requests.items()):
+                        if owner == submission_id:
+                            self._early_requests.pop(request_id)
                     return
                 failed, self._server = self._server, None
                 if failed:
@@ -396,7 +402,7 @@ class Session:
             self._emit("error", message=turn["error"].get("message", str(turn["error"])))
         self._emit("state", busy=False, message=messages.get(status, status), status=status)
 
-    def _request(self, generation, message, *, replay=False):
+    def _request(self, generation, message, *, replay_submission=None):
         from ..core.elicitation import confirmation_key
 
         method, request_id = message["method"], message["id"]
@@ -409,17 +415,20 @@ class Session:
             server = self._server
             if not self._current(generation) or server is None:
                 return
-            if replay:
-                if self._early_requests.get(request_id) is not message:
+            if replay_submission is not None:
+                pending = self._early_requests.get(request_id)
+                if pending is None or pending[0] != replay_submission or pending[1] is not message:
                     return
                 self._early_requests.pop(request_id)
             params = dict(message.get("params") or {})
             thread_id, turn_id = params.get("threadId"), params.get("turnId")
             wrong_thread = thread_id is not None and thread_id != self._thread_id
-            if method in supported and not wrong_thread and turn_id is not None and self._starting_turn:
-                self._early_requests[request_id] = message
+            if (replay_submission is None and method in supported and not wrong_thread
+                    and turn_id is not None and self._starting_turn):
+                self._early_requests[request_id] = (self._submission_id, message)
                 return
-            wrong_turn = turn_id is not None and (not self._busy or turn_id != self._turn_id)
+            old_submission = replay_submission is not None and replay_submission != self._submission_id
+            wrong_turn = old_submission or (turn_id is not None and (not self._busy or turn_id != self._turn_id))
             if method in supported and not (wrong_thread or wrong_turn):
                 key = confirmation_key(params) if method == "mcpServer/elicitation/request" else None
                 if key is None or key not in self._mcp_confirmations:

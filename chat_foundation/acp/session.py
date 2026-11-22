@@ -556,12 +556,12 @@ class Session:
                 return
             old = self._detach_connection()
             self._generation += 1
-            generation = self._generation
-        self._background_cleanup(lambda: self._stop_connection(old))
-        self._emit('error', generation,
-                   message=f'{self.assistant_name}との接続が切れました。次の送信で新しい会話を開始します。')
-        if not summarizing:
-            self._emit('state', generation, busy=False, message='再接続を待っています。', status='failed')
+            self._background_cleanup(lambda: self._stop_connection(old))
+            self._emit('error', message=f'{self.assistant_name}との接続が切れました。次の送信で新しい会話を開始します。')
+            if summarizing:
+                self._emit('state', busy=True, message='引き継ぎ用の要約を作成中…')
+            else:
+                self._emit('state', busy=False, message='再接続を待っています。', status='failed')
 
     def reset(self):
         with self._lock:

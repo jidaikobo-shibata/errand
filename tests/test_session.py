@@ -415,6 +415,23 @@ class SessionTests(unittest.TestCase):
                             for kind, data in self.events))
         child.close.assert_called_once_with(wait=False)
 
+    def test_disconnect_keeps_queued_summary_busy_state_visible(self):
+        session = self.session
+        deliveries = []
+        session.dispatch = deliveries.append
+        session._server = Mock()
+        child = Mock()
+        with patch("chat_foundation.codex.session.Session", return_value=child):
+            session.summarize("conversation")
+        session._disconnected(session._generation, "original connection ended")
+
+        for deliver in deliveries:
+            deliver()
+        states = [data for kind, data in self.events if kind == "state"]
+        self.assertTrue(states and states[-1]["busy"])
+        session.interrupt()
+        child.interrupt.assert_called_once_with()
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

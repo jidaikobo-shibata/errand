@@ -556,7 +556,9 @@ class Session:
             self._mcp_confirmations.clear()
             self._emit("requests_clear")
             self._emit("error", message=error)
-            if not self._busy:
+            if self._summary is not None:
+                self._emit("state", busy=True, message="引き継ぎ用の要約を作成中…")
+            else:
                 self._emit("state", busy=False, message="接続が終了しました。次の送信で新しい会話として再接続します。")
 
     def _wait_for_server_stops(self):

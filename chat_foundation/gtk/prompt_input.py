@@ -1,10 +1,11 @@
-"""Bounded asynchronous paste for prompt text views."""
-from gi.repository import Gdk, Gio, GLib, Gtk
+"""Bounded asynchronous paste and text drop for prompt text views."""
+from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
 from ..core.prompt_limits import MAX_PROMPT_CHARACTERS, fits_prompt
 
 MAX_PASTE_BYTES = 4 * MAX_PROMPT_CHARACTERS
 PASTE_TIMEOUT_MS = 5_000
+TEXT_FORMATS = ("text/plain;charset=utf-8", "UTF8_STRING", "text/plain")
 
 
 class PromptInput:
@@ -13,6 +14,7 @@ class PromptInput:
         self.report_limit = report_limit
         self.report_error = report_error
         self.pending = None
+        self.pending_drop = None
         self.timeout = None
         self.revision = 0
         buffer = view.get_buffer()
@@ -25,6 +27,15 @@ class PromptInput:
         middle_click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         middle_click.connect("pressed", self.paste_primary)
         view.add_controller(middle_click)
+
+        # The default string target reads the whole payload before insertion.
+        for controller in view.observe_controllers():
+            if isinstance(controller, Gtk.DropTarget) and GObject.TYPE_STRING in controller.get_gtypes():
+                controller.set_propagation_phase(Gtk.PropagationPhase.NONE)
+        text_drop = Gtk.DropTargetAsync.new(Gdk.ContentFormats.new(TEXT_FORMATS), Gdk.DragAction.COPY)
+        text_drop.connect("accept", self.accept_text_drop)
+        text_drop.connect("drop", self.drop_text)
+        view.add_controller(text_drop)
 
     def fits(self, text):
         if fits_prompt(text):
@@ -43,20 +54,26 @@ class PromptInput:
     def finish(self, request):
         if request is self.pending:
             self.pending = None
+            drop, self.pending_drop = self.pending_drop, None
             if self.timeout is not None:
                 GLib.source_remove(self.timeout)
                 self.timeout = None
+            return drop
+        return None
 
     def cancel(self, *_):
         request = self.pending
         if request is not None:
-            self.finish(request)
+            drop = self.finish(request)
             request.cancel()
+            if drop is not None:
+                drop.finish(Gdk.DragAction(0))
 
     def timed_out(self):
+        source = self.source_name()
         self.timeout = None
         self.cancel()
-        self.report_error("クリップボードの読み取りが時間切れになりました。")
+        self.report_error(f"{source}の読み取りが時間切れになりました。")
         return GLib.SOURCE_REMOVE
 
     def check_insertion(self, buffer, location, text, length):
@@ -70,7 +87,7 @@ class PromptInput:
         # Check before deleting the selection, so a rejected paste keeps the draft.
         view.stop_emission_by_name("paste-clipboard")
         if view.get_editable():
-            self.read_clipboard(view.get_clipboard())
+            self.read_text(view.get_clipboard())
 
     def paste_primary(self, gesture, _count, x, y):
         view = self.view
@@ -81,13 +98,34 @@ class PromptInput:
         if not view.get_editable():
             return
         view.grab_focus()
-        bx, by = view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(x), int(y))
-        _, location = view.get_iter_at_location(bx, by)
-        self.read_clipboard(view.get_primary_clipboard(), location.get_offset())
+        self.read_text(view.get_primary_clipboard(), self.offset_at(x, y))
 
-    def read_clipboard(self, clipboard, offset=None):
+    def offset_at(self, x, y):
+        bx, by = self.view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(x), int(y))
+        _, location = self.view.get_iter_at_location(bx, by)
+        return location.get_offset()
+
+    def accept_text_drop(self, _target, drop):
+        formats = drop.get_formats()
+        return (self.view.get_editable()
+                and bool(drop.get_actions() & Gdk.DragAction.COPY)
+                and not formats.contain_gtype(Gdk.FileList)
+                and not formats.contain_mime_type("text/uri-list")
+                and any(formats.contain_mime_type(mime) for mime in TEXT_FORMATS))
+
+    def drop_text(self, target, drop, x, y):
+        if not self.accept_text_drop(target, drop):
+            return False
+        self.read_text(drop, self.offset_at(x, y), drop=drop)
+        return True
+
+    def source_name(self):
+        return "ドロップしたテキスト" if self.pending_drop is not None else "クリップボード"
+
+    def read_text(self, source, offset=None, *, drop=None):
         self.cancel()
         cancel = self.pending = Gio.Cancellable()
+        self.pending_drop = drop
         revision = self.revision
         data = bytearray()
         self.timeout = GLib.timeout_add(PASTE_TIMEOUT_MS, self.timed_out)
@@ -97,7 +135,7 @@ class PromptInput:
 
         def read_failed():
             if is_current():
-                self.report_error("クリップボードのテキストを読み取れませんでした。")
+                self.report_error(f"{self.source_name()}の内容を読み取れませんでした。")
 
         def read_next(stream):
             remaining = MAX_PASTE_BYTES + 1 - len(data)
@@ -117,11 +155,16 @@ class PromptInput:
                     if '\x00' in text:
                         read_failed()
                     else:
-                        self.finish(cancel)
-                        self.insert_pasted_prompt(text, revision, offset)
+                        completed_drop = self.finish(cancel)
+                        inserted = self.insert_pasted_prompt(
+                            text, revision, offset, replace_selection=completed_drop is None)
+                        if completed_drop is not None:
+                            completed_drop.finish(Gdk.DragAction.COPY if inserted else Gdk.DragAction(0))
             except (GLib.Error, UnicodeError):
                 read_failed()
-            self.finish(cancel)
+            failed_drop = self.finish(cancel)
+            if failed_drop is not None:
+                failed_drop.finish(Gdk.DragAction(0))
             stream.close_async(GLib.PRIORITY_DEFAULT, None, None)
 
         def stream_ready(clipboard, result):
@@ -133,28 +176,29 @@ class PromptInput:
                     stream.close_async(GLib.PRIORITY_DEFAULT, None, None)
             except GLib.Error:
                 read_failed()
-                self.finish(cancel)
+                failed_drop = self.finish(cancel)
+                if failed_drop is not None:
+                    failed_drop.finish(Gdk.DragAction(0))
 
-        clipboard.read_async(
-            ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain'], GLib.PRIORITY_DEFAULT, cancel, stream_ready)
+        source.read_async(TEXT_FORMATS, GLib.PRIORITY_DEFAULT, cancel, stream_ready)
 
-    def insert_pasted_prompt(self, text, revision, offset=None):
+    def insert_pasted_prompt(self, text, revision, offset=None, *, replace_selection=True):
         if revision != self.revision or not self.view.get_editable():
-            return
+            return False
         if not text:
-            return
+            return False
         buffer = self.view.get_buffer()
         current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
         selection = buffer.get_selection_bounds()
         if offset is None:
             offset = buffer.get_iter_at_mark(buffer.get_insert()).get_offset()
         start = end = offset
-        if selection:
+        if selection and replace_selection:
             left, right = (mark.get_offset() for mark in selection)
             if left <= offset <= right:
                 start, end = left, right
         if not self.fits(current[:start] + text + current[end:]):
-            return
+            return False
         buffer.begin_user_action()
         try:
             buffer.select_range(buffer.get_iter_at_offset(start), buffer.get_iter_at_offset(end))
@@ -162,3 +206,4 @@ class PromptInput:
             buffer.insert_at_cursor(text)
         finally:
             buffer.end_user_action()
+        return True

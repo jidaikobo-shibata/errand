@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from errand.ui import Application, GLib
+from errand.ui import Application, GLib, Gtk, Gtk
 from errand.elicitation_widget import ElicitationView
 
 app = Application(isolated=True, smoke=True)
@@ -70,7 +70,41 @@ def check():
             assert not unsafe.accept_button.get_sensitive()
             assert unsafe.error.get_visible()
             assert not hasattr(unsafe, 'browser_button')
-        print('PASS: MCP form validation, typed answers, URL opt-in, decline/cancel and unsupported-schema refusal')
+        def focus_within(widget):
+            focused = app.window.get_focus()
+            return focused is widget or (focused is not None and focused.is_ancestor(widget))
+
+        view.show_request({'request_id': 'approval', 'method': 'item/commandExecution/requestApproval',
+                           'params': {}})
+        view.show_request({'request_id': 'question', 'method': 'item/tool/requestUserInput',
+                           'params': {'questions': [{'id': 'answer', 'question': '値は？'}]}})
+        question = view.requests['question']
+        entry = question.get_last_child().get_prev_sibling()
+        assert isinstance(entry, Gtk.Entry)
+        view.focus_request()
+        assert focus_within(entry)
+        view.remove_request('question')
+        assert focus_within(view.requests['approval'])
+        view.remove_request('approval')
+        assert focus_within(view.input)
+        def focus_within(widget):
+            focused = app.window.get_focus()
+            return focused is widget or (focused is not None and focused.is_ancestor(widget))
+
+        view.show_request({'request_id': 'approval', 'method': 'item/commandExecution/requestApproval',
+                           'params': {}})
+        view.show_request({'request_id': 'question', 'method': 'item/tool/requestUserInput',
+                           'params': {'questions': [{'id': 'answer', 'question': '値は？'}]}})
+        question = view.requests['question']
+        entry = question.get_last_child().get_prev_sibling()
+        assert isinstance(entry, Gtk.Entry)
+        view.focus_request()
+        assert focus_within(entry)
+        view.remove_request('question')
+        assert focus_within(view.requests['approval'])
+        view.remove_request('approval')
+        assert focus_within(view.input)
+        print('PASS: MCP form validation, typed answers, URL opt-in, decline/cancel and unsupported-schema refusal and request focus')
     except Exception as error:
         import traceback
         traceback.print_exc()

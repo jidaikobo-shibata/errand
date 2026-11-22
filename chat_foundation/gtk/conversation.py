@@ -1137,8 +1137,15 @@ class Conversation(Gtk.Box):
     def remove_request(self, request_id):
         widget = self.requests.pop(request_id, None)
         if widget:
-            self.focus_input()
+            root = self.get_root()
+            focused = root.get_focus() if root is not None else None
+            move_focus = focused is not None and focused.is_ancestor(widget)
             self.request_box.remove(widget)
+            if move_focus:
+                if self.requests:
+                    self.focus_request()
+                else:
+                    self.focus_input()
             if self.page:
                 self.page.set_needs_attention(bool(self.requests))
 
@@ -1195,6 +1202,8 @@ class Conversation(Gtk.Box):
                 respond({"answers": {qid: {"answers": [entry.get_text()]} for qid, entry in entries}})
             button.connect("clicked", submit)
             box.append(button)
+            box.response_entry = entries[0][1] if entries else button
+            box.response_entry = entries[0][1] if entries else button
         elif method == "item/permissions/requestApproval":
             box.append(label("要求された権限を許可しますか？"))
             self.approval_details(box, params)
@@ -1224,7 +1233,7 @@ class Conversation(Gtk.Box):
     def focus_request(self):
         if not self.closed and self.owner.current is self and self.requests:
             box = next(reversed(self.requests.values()))
-            target = box.get_last_child()
+            target = getattr(box, 'response_entry', None) or box.get_last_child()
             if isinstance(target, ElicitationView):
                 fallback = target.decline_button
                 target = (next(iter(target.controls.values()), None)

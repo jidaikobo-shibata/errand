@@ -301,7 +301,7 @@ class Application(Adw.Application):
             self.connect("startup", lambda _: self.set_menubar(menu))
 
     def wait_for_credential_write(self):
-        if self.preferences is not None and self.preferences.wait_for_key_write():
+        if self.preferences is not None and self.preferences.wait_for_key_write(offer_exit=True):
             self.preferences.present()
             return True
         return False

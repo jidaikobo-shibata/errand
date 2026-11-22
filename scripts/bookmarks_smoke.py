@@ -103,7 +103,8 @@ def check():
             assert '入力を確定' in prefs.key_status.get_subtitle()
             key_text.emit('preedit-changed', '')
             prefs.key_entry.set_text('test-prefix-completed')
-            prefs.key_save.emit('clicked')
+            with patch('errand.preferences.KEY_WRITE_WAIT_MS', 100):
+                prefs.key_save.emit('clicked')
             with patch.object(app, 'quit') as quit_app, patch.object(app, 'save_preferences') as save_settings:
                 prefs.close()
                 prefs.save_button.emit('clicked')
@@ -111,6 +112,28 @@ def check():
                 assert prefs.get_visible() and app.preferences is prefs and not prefs._key_closed
                 quit_app.assert_not_called()
                 save_settings.assert_not_called()
+            deadline = time.monotonic() + 3
+            while not prefs._key_write_delayed:
+                if time.monotonic() > deadline:
+                    raise AssertionError('Key write delay did not surface')
+                GLib.MainContext.default().iteration(False)
+                time.sleep(.001)
+            assert '応答を待っています' in prefs.key_status.get_subtitle()
+            with patch.object(app, 'quit') as quit_app:
+                prefs.close()
+                wait_dialog = prefs._key_wait_dialog
+                assert wait_dialog is not None
+                wait_dialog.emit('response', 'wait')
+                wait_dialog.force_close()
+                quit_app.assert_not_called()
+                app.window.quit_application()
+                assert prefs._key_wait_dialog is not None
+                quit_dialog = prefs._key_wait_dialog
+                quit_dialog.emit('response', 'quit')
+                quit_dialog.force_close()
+                quit_app.assert_called_once_with()
+                app.window.quit_application()
+                assert prefs._key_wait_dialog is not None
             worker.call_args.kwargs['target']()
             fake_store.save.assert_called_once_with('test-prefix-completed')
         deadline = time.monotonic() + 3
@@ -120,6 +143,7 @@ def check():
             GLib.MainContext.default().iteration(False)
             time.sleep(.001)
         assert '保存済み' in prefs.key_status.get_subtitle()
+        assert prefs._key_wait_dialog is None
         with patch.object(app, 'quit') as quit_app:
             app.window.quit_application()
             quit_app.assert_called_once_with()

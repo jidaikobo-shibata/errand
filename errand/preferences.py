@@ -9,6 +9,9 @@ from .product import ERRAND
 from .shortcuts import ACTIONS, bindings, validate_shortcuts
 
 
+KEY_WRITE_WAIT_MS = 15_000
+
+
 def load_settings(isolated=False, product=ERRAND):
     settings = Settings(path=product.settings_path(), isolated=isolated)
     if sys.platform != 'darwin' and not isolated and product.settings_schema:
@@ -76,6 +79,9 @@ class Preferences(Adw.PreferencesWindow):
             app.product.application_id, isolated=app.settings.isolated)
         self._key_closed = self._key_busy = self._key_write_pending = False
         self._key_saved = False
+        self._key_wait_timer = None
+        self._key_write_delayed = False
+        self._key_wait_dialog = None
         self.key_entry = Adw.PasswordEntryRow(title='APIキー')
         self._key_preediting = False
         key_text = self.key_entry.get_delegate()
@@ -205,14 +211,44 @@ class Preferences(Adw.PreferencesWindow):
             self.shortcut_overrides.pop(action, None)
             self.shortcut_rows[action].set_subtitle(self.row_label(action))
 
-    def wait_for_key_write(self):
+    def key_write_delayed(self):
+        self._key_wait_timer = None
+        self._key_write_delayed = True
+        self.key_status.set_subtitle('OSの保管庫からの応答を待っています。閉じる操作から終了も選べます。')
+        return GLib.SOURCE_REMOVE
+
+    def wait_for_key_write(self, *, offer_exit=False):
         if not self._key_write_pending:
             return False
-        self.add_toast(Adw.Toast(title='APIキーの保存・削除が終わるまでお待ちください。'))
+        if offer_exit and self._key_write_delayed:
+            if self._key_wait_dialog is None:
+                self._show_key_wait_dialog()
+        else:
+            self.add_toast(Adw.Toast(title='APIキーの保存・削除が終わるまでお待ちください。'))
         return True
 
+    def _show_key_wait_dialog(self):
+        dialog = Adw.AlertDialog(
+            heading='OSの保管庫から応答がありません',
+            body=('待機を続けますか？ 終了すると、APIキーの保存・削除の結果は確認できません。'
+                  '進行中の作業は停止し、会話と下書きは復元できません。'))
+        dialog.add_response('wait', '待機を続ける')
+        dialog.add_response('quit', '結果を確認せず終了')
+        dialog.set_default_response('wait')
+        dialog.set_close_response('wait')
+        dialog.set_response_appearance('quit', Adw.ResponseAppearance.DESTRUCTIVE)
+
+        def respond(_dialog, response):
+            self._key_wait_dialog = None
+            if response == 'quit' and self._key_write_pending:
+                self.app.quit()
+
+        self._key_wait_dialog = dialog
+        dialog.connect('response', respond)
+        dialog.present(self)
+
     def key_closed(self, *_):
-        if self.wait_for_key_write():
+        if self.wait_for_key_write(offer_exit=True):
             return True
         self._key_closed = True
         self.key_entry.set_text('')
@@ -235,6 +271,9 @@ class Preferences(Adw.PreferencesWindow):
         key = self.key_entry.get_text() if action == 'save' else None
         self._key_busy = True
         self._key_write_pending = action in ('save', 'delete')
+        self._key_write_delayed = False
+        if self._key_write_pending:
+            self._key_wait_timer = GLib.timeout_add(KEY_WRITE_WAIT_MS, self.key_write_delayed)
         self.key_status.set_subtitle('OSの保管庫にアクセスしています…')
         self.update_key_controls()
 
@@ -258,6 +297,12 @@ class Preferences(Adw.PreferencesWindow):
             if self._key_closed:
                 return False
             self._key_busy = self._key_write_pending = False
+            if self._key_wait_timer is not None:
+                GLib.source_remove(self._key_wait_timer)
+                self._key_wait_timer = None
+            if self._key_wait_dialog is not None:
+                dialog, self._key_wait_dialog = self._key_wait_dialog, None
+                dialog.force_close()
             self._key_saved = saved
             if not error:
                 self.key_entry.set_text('')

@@ -30,6 +30,7 @@ class BookmarkMenu(Gtk.MenuButton):
         self.set_popover(self.menu)
         self.menu.connect('notify::visible', lambda *_: self.refresh() if self.menu.get_visible() else None)
         self.refresh()
+        self.view.input.get_buffer().connect("changed", self.update_save_current)
 
     def refresh(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
@@ -52,9 +53,10 @@ class BookmarkMenu(Gtk.MenuButton):
                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroll.set_child(choices)
         box.append(scroll)
-        save = Gtk.Button(label='今の入力を保存…', sensitive=bool(self.prompt().strip()) and not self.store.error)
-        save.connect('clicked', self.save_current_prompt)
-        box.append(save)
+        self.save_current_button = Gtk.Button(label='今の入力を保存…')
+        self.save_current_button.connect('clicked', self.save_current_prompt)
+        self.update_save_current()
+        box.append(self.save_current_button)
         manage = Gtk.Button(label='管理…')
         manage.connect('clicked', lambda _: self.manage())
         box.append(manage)
@@ -63,6 +65,9 @@ class BookmarkMenu(Gtk.MenuButton):
     def prompt(self):
         buffer = self.view.input.get_buffer()
         return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+
+    def update_save_current(self, *_):
+        self.save_current_button.set_sensitive(not self.store.error and bool(self.prompt().strip()))
 
     def save_current_prompt(self, _button):
         if not self.view.prompt_input.ready_for("保存"):

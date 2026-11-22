@@ -13,6 +13,14 @@ def check():
     try:
         view = app.window.current
         menu = view.bookmark_button
+        menu.popup()
+        save_current = menu.save_current_button
+        assert menu.menu.get_visible() and not save_current.get_sensitive()
+        assert view.prompt_input.insert_pasted_prompt('翻訳してください。', view.prompt_input.revision)
+        assert menu.menu.get_visible() and save_current.get_sensitive()
+        view.input.get_buffer().set_text(' ')
+        assert menu.menu.get_visible() and not save_current.get_sensitive()
+        menu.menu.popdown()
         view.input.get_buffer().set_text('翻訳してください。')
         menu.refresh()
         save_current = next(child for child in menu.menu.get_child()

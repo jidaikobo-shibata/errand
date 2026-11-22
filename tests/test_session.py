@@ -675,6 +675,24 @@ class SessionTests(unittest.TestCase):
 
         server.request.assert_called_once_with("turn/interrupt", {"threadId": "thread", "turnId": "turn"})
 
+    def test_interrupt_deadline_stops_cli_without_completion_even_with_ack(self):
+        session = self.session
+        server = Mock()
+        ack = Future()
+        ack.set_result({})
+        server.request.return_value = ack
+        session._server = server
+        session._thread_id, session._turn_id, session._busy = "thread", "turn", True
+
+        with patch('chat_foundation.codex.session.INTERRUPT_TIMEOUT_SECONDS', 0.1):
+            session.interrupt()
+            self.finished()
+        server.close.assert_called_once_with()
+        self.assertIsNone(session._server)
+        self.assertFalse(session.busy)
+        self.assertTrue(any(kind == "state" and data.get("status") == "interrupted"
+                            for kind, data in self.events))
+
     def test_blocked_interrupt_write_does_not_prevent_tab_close(self):
         session = self.session
         entered, release, closed = threading.Event(), threading.Event(), threading.Event()

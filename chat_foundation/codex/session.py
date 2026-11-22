@@ -21,6 +21,9 @@ LOGIN_GUIDANCE = "ChatGPTにログインして使い始めてください。「C
 STOP_FAILED = "前のCodex CLIの停止を確認できませんでした。このタブを閉じてください。"
 
 
+INTERRUPT_TIMEOUT_SECONDS = 10
+
+
 class Session:
     """All callbacks are delivered through dispatch, usually GLib.idle_add."""
 
@@ -55,6 +58,7 @@ class Session:
         self._busy = False
         self._interrupt_requested = False
         self._interrupt_target = None
+        self._interrupt_timer = None
         self._model = None
         self._effort = None
         self.approvals_reviewer = "user"
@@ -337,6 +341,7 @@ class Session:
                         if owner == submission_id:
                             self._early_requests.pop(request_id)
                     return
+                self._cancel_interrupt_deadline()
                 failed, self._server = self._server, None
                 if failed:
                     self._stopping_servers.add(failed)
@@ -404,6 +409,7 @@ class Session:
                 self._emit("error", message=error.get("message", str(error)))
 
     def _finish_turn(self, turn):
+        self._cancel_interrupt_deadline()
         self._busy = False
         self._turn_id = None
         self._requests.clear()
@@ -533,38 +539,69 @@ class Session:
                     return
                 server, thread_id, turn_id = self._server, self._thread_id, self._turn_id
                 if thread_id is None:
-                    self._server = None
-                    self._mcp_confirmations.clear()
-                    self._stopping_servers.add(server)
-                    self._generation += 1
-                    generation = self._generation
-                elif turn_id is None:
-                    return
-                target = (generation, submission_id, turn_id)
-                if self._interrupt_target == target:
-                    return
-                self._interrupt_target = target
+                    stopped_generation = self._detach_interrupted_server(server)
+                else:
+                    if turn_id is None:
+                        return
+                    target = (generation, submission_id, turn_id)
+                    if self._interrupt_target == target:
+                        return
+                    self._interrupt_target = target
+                    timer = threading.Timer(INTERRUPT_TIMEOUT_SECONDS, self._interrupt_deadline,
+                                            args=(server, target))
+                    timer.daemon = False
+                    self._interrupt_timer = timer
+                    timer.start()
             if thread_id is None:
-                stopped = self._stop_server(server)
-                with self._lock:
-                    if self._current(generation):
-                        if not stopped:
-                            self._emit("error", message=STOP_FAILED)
-                        self._finish_turn({"status": "interrupted" if stopped else "failed"})
+                self._finish_interrupted_server(server, stopped_generation)
                 return
-            # A blocked pipe write must not keep tab close from stopping the CLI.
-            server.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}).result(timeout=10)
+            # This write can block independently of the deadline.
+            server.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}).result(
+                timeout=INTERRUPT_TIMEOUT_SECONDS)
         except Exception as error:
             with self._lock:
                 if (self._current(generation) and submission_id == self._submission_id
                         and self._busy and self._turn_id == turn_id):
-                    self._interrupt_target = None
-                    self._emit("error", message=f"中断に失敗しました: {error}")
+                    self._emit("error", message=f"中断要求を送信できませんでした: {error}")
+
+    def _cancel_interrupt_deadline(self):
+        if self._interrupt_timer is not None:
+            self._interrupt_timer.cancel()
+            self._interrupt_timer = None
+        self._interrupt_target = None
+
+    def _interrupt_deadline(self, server, target):
+        with self._lock:
+            generation, submission_id, turn_id = target
+            if (not self._current(generation) or self._submission_id != submission_id
+                    or not self._busy or self._turn_id != turn_id or self._server is not server
+                    or self._interrupt_target != target):
+                return
+            stopped_generation = self._detach_interrupted_server(server)
+        self._finish_interrupted_server(server, stopped_generation)
+
+    def _detach_interrupted_server(self, server):
+        self._cancel_interrupt_deadline()
+        self._server = None
+        self._thread_id = self._turn_id = None
+        self._mcp_confirmations.clear()
+        self._stopping_servers.add(server)
+        self._generation += 1
+        return self._generation
+
+    def _finish_interrupted_server(self, server, generation):
+        stopped = self._stop_server(server)
+        with self._lock:
+            if self._current(generation):
+                if not stopped:
+                    self._emit("error", message=STOP_FAILED)
+                self._finish_turn({"status": "interrupted" if stopped else "failed"})
 
     def _disconnected(self, generation, error):
         with self._lock:
             if not self._current(generation):
                 return
+            self._cancel_interrupt_deadline()
             old, self._server = self._server, None
             if old:
                 self._stopping_servers.add(old)
@@ -704,6 +741,7 @@ class Session:
             if self._closed:
                 return
             self._closed = True
+            self._cancel_interrupt_deadline()
             self._stop_changed.notify_all()
             self._mcp_confirmations.clear()
             self._generation += 1

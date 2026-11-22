@@ -77,10 +77,14 @@ class Preferences(Adw.PreferencesWindow):
         self._key_closed = self._key_busy = False
         self._key_saved = False
         self.key_entry = Adw.PasswordEntryRow(title='APIキー')
+        self._key_preediting = False
+        key_text = self.key_entry.get_delegate()
+        if isinstance(key_text, Gtk.Text):
+            key_text.connect('preedit-changed', self.key_preedit_changed)
         self.key_entry.set_tooltip_text('Google AI Studioで発行したキーを貼り付けて、キーを保存を押してください。')
         gemini.add(self.key_entry)
         self.key_status = Adw.ActionRow(title='OSの保管庫', subtitle='保存状態を確認中…')
-        self.key_save = Gtk.Button(label='キーを保存', valign=Gtk.Align.CENTER)
+        self.key_save = Gtk.Button(label='キーを保存', valign=Gtk.Align.CENTER, focus_on_click=False)
         self.key_delete = Gtk.Button(label='削除', valign=Gtk.Align.CENTER)
         self.key_delete.set_tooltip_text('ErrandがOSの保管庫に保存したキーだけを削除します。既存の環境変数やキー設定ファイルは変更しません。')
         self.key_save.add_css_class('suggested-action')
@@ -211,8 +215,14 @@ class Preferences(Adw.PreferencesWindow):
         self.key_delete.set_sensitive(not self._key_busy and self._key_saved)
         self.key_entry.set_sensitive(not self._key_busy)
 
+    def key_preedit_changed(self, _entry, text):
+        self._key_preediting = bool(text)
+
     def key_action(self, action):
         if self._key_busy or self._key_closed:
+            return
+        if action == 'save' and self._key_preediting:
+            self.key_status.set_subtitle('APIキーの入力を確定してから保存してください。')
             return
         key = self.key_entry.get_text() if action == 'save' else None
         self._key_busy = True

@@ -3,6 +3,7 @@
 from pathlib import Path
 from unittest.mock import Mock, patch
 import sys
+import time
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from errand.ui import Application, Gdk, Gio, GLib, Gtk
 
@@ -83,6 +84,28 @@ def check():
         menu.menu.popdown()
         app.open_preferences()
         prefs = app.preferences
+        deadline = time.monotonic() + 3
+        while prefs._key_busy:
+            if time.monotonic() > deadline:
+                raise AssertionError('Isolated key status check did not finish')
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.001)
+        assert not prefs.key_save.get_focus_on_click()
+        fake_store = Mock()
+        prefs.credential_store = fake_store
+        prefs.key_entry.set_text('test-prefix')
+        key_text = prefs.key_entry.get_delegate()
+        with patch('errand.preferences.threading.Thread') as worker:
+            key_text.emit('preedit-changed', '変換中')
+            prefs.key_save.emit('clicked')
+            worker.assert_not_called()
+            fake_store.save.assert_not_called()
+            assert '入力を確定' in prefs.key_status.get_subtitle()
+            key_text.emit('preedit-changed', '')
+            prefs.key_entry.set_text('test-prefix-completed')
+            prefs.key_save.emit('clicked')
+            worker.call_args.kwargs['target']()
+            fake_store.save.assert_called_once_with('test-prefix-completed')
         assert prefs.get_application() is app
         assert not prefs.save_button.get_focus_on_click()
         path_entry = prefs.path.get_delegate()

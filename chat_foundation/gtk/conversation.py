@@ -6,7 +6,6 @@ The view never imports a product or creates a Codex implementation itself.
 """
 import json
 import random
-import re
 import sys
 import time
 from pathlib import Path
@@ -20,10 +19,10 @@ from .markdown_widget import MarkdownView
 from .elicitation_widget import ElicitationView
 from ..core.controller import ConversationController
 from ..core.timing import ResponseTiming
+from ..core.prompt_limits import MAX_PROMPT_CHARACTERS, PROMPT_LIMIT_MESSAGE, fits_prompt
 
 
-MAX_PROMPT_CHARACTERS = 100_000
-MAX_PROMPT_LINES = 2_000
+MAX_PASTE_BYTES = 4 * MAX_PROMPT_CHARACTERS
 
 
 def label(text):
@@ -69,6 +68,7 @@ class Conversation(Gtk.Box):
         self.prompt_history = []
         self._prompt_history_index = None
         self._prompt_revision = 0
+        self._paste_cancel = None
         self._recalling_prompt = False
         self.session: ConversationController = app.services.conversation(
             self.event, dispatch=GLib.idle_add, codex=codex, command=app.command)
@@ -387,6 +387,8 @@ class Conversation(Gtk.Box):
 
     def close(self):
         self.closed = True
+        if self._paste_cancel is not None:
+            self._paste_cancel.cancel()
         self.clear_navigation_highlight()
         self.app.runtime.unsubscribe(self.setup_event)
         self.bookmark_button.menu.popdown()
@@ -490,16 +492,18 @@ class Conversation(Gtk.Box):
         return False
 
     def prompt_fits(self, text):
-        if len(text) <= MAX_PROMPT_CHARACTERS and len(re.findall(r'\r\n|[\r\n\u2029]', text)) < MAX_PROMPT_LINES:
+        if fits_prompt(text):
             return True
-        if getattr(self.session, 'supports_files', True) is False:
-            self.status.set_text('入力できるのは10万文字・2,000行までです。長い文章は分割して送信してください。')
-            return False
-        self.status.set_text(
-            "入力できるのは10万文字・2,000行までです。長いテキストはファイルとして保存し、"
-            "入力欄へドロップするか、ファイルのパスとお願いを入力してください。"
-            "貼り付け元の内容は変更していません。")
+        self.report_prompt_limit()
         return False
+
+    def report_prompt_limit(self):
+        if getattr(self.session, 'supports_files', True) is False:
+            advice = '長い文章は分割して送信してください。'
+        else:
+            advice = ('長いテキストはファイルとして保存し、入力欄へドロップするか、'
+                      'ファイルのパスとお願いを入力してください。')
+        self.status.set_text(PROMPT_LIMIT_MESSAGE + advice)
 
     def check_prompt_insertion(self, buffer, location, text, length):
         # insert-text runs before GTK inserts or lays out the new text.
@@ -511,15 +515,57 @@ class Conversation(Gtk.Box):
     def paste_prompt(self, view):
         # Check before deleting the selection, so a rejected paste keeps the draft.
         view.stop_emission_by_name("paste-clipboard")
-        view.get_clipboard().read_text_async(None, self.prompt_clipboard_ready, self._prompt_revision)
+        if self._paste_cancel is not None:
+            self._paste_cancel.cancel()
+        cancel = self._paste_cancel = Gio.Cancellable()
+        revision = self._prompt_revision
+        data = bytearray()
 
-    def prompt_clipboard_ready(self, clipboard, result, revision):
+        def is_current():
+            return not self.closed and not cancel.is_cancelled() and revision == self._prompt_revision
+
+        def read_failed():
+            if is_current():
+                self.status.set_text("クリップボードのテキストを読み取れませんでした。")
+
+        def read_next(stream):
+            remaining = MAX_PASTE_BYTES + 1 - len(data)
+            stream.read_bytes_async(min(16384, remaining), GLib.PRIORITY_DEFAULT, cancel, chunk_ready)
+
+        def chunk_ready(stream, result):
+            try:
+                chunk = stream.read_bytes_finish(result).get_data()
+                if is_current() and chunk:
+                    data.extend(chunk)
+                    if len(data) <= MAX_PASTE_BYTES:
+                        read_next(stream)
+                        return
+                    self.report_prompt_limit()
+                elif is_current():
+                    text = data.decode('utf-8')
+                    if '\x00' in text:
+                        read_failed()
+                    else:
+                        self.insert_pasted_prompt(text, revision)
+            except (GLib.Error, UnicodeError):
+                read_failed()
+            stream.close_async(GLib.PRIORITY_DEFAULT, None, None)
+
+        def stream_ready(clipboard, result):
+            try:
+                stream, _mime = clipboard.read_finish(result)
+                if is_current():
+                    read_next(stream)
+                else:
+                    stream.close_async(GLib.PRIORITY_DEFAULT, None, None)
+            except GLib.Error:
+                read_failed()
+
+        view.get_clipboard().read_async(
+            ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain'], GLib.PRIORITY_DEFAULT, cancel, stream_ready)
+
+    def insert_pasted_prompt(self, text, revision):
         if self.closed or revision != self._prompt_revision:
-            return
-        try:
-            text = clipboard.read_text_finish(result)
-        except GLib.Error:
-            self.status.set_text("クリップボードのテキストを読み取れませんでした。")
             return
         if not text:
             return

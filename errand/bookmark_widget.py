@@ -63,6 +63,8 @@ class BookmarkMenu(Gtk.MenuButton):
     def choose(self, item):
         self.menu.popdown()
         target = self.view
+        if not target.prompt_fits(item['text']):
+            return
         if self.prompt() or target.session.busy:
             target = target.owner.new_tab()
         target.input.get_buffer().set_text(item['text'])

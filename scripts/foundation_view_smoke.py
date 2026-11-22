@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from chat_foundation.gtk.conversation import Conversation, Gio, GLib, Gtk
+from chat_foundation.gtk.conversation import Conversation, Gdk, Gio, GLib, Gtk
 
 app = Gtk.Application(application_id='jp.jidaikobo.FoundationTest',
                       flags=Gio.ApplicationFlags.NON_UNIQUE)
@@ -48,18 +48,15 @@ def run(_):
         view.input.get_buffer().set_text('依頼')
         buffer = view.input.get_buffer()
         buffer.select_range(buffer.get_start_iter(), buffer.get_end_iter())
-        clipboard = Mock()
-        clipboard.read_text_finish.return_value = '長' * 1_820_000
-        view.prompt_clipboard_ready(clipboard, None, view._prompt_revision)
+        view.insert_pasted_prompt('長' * 1_820_000, view._prompt_revision)
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == '依頼'
         assert buffer.get_has_selection()
         assert 'ファイル' in view.status.get_text()
-        clipboard.read_text_finish.return_value = '短いお願い'
-        view.prompt_clipboard_ready(clipboard, None, view._prompt_revision)
+        view.insert_pasted_prompt('短いお願い', view._prompt_revision)
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == '短いお願い'
         old_revision = view._prompt_revision
         buffer.place_cursor(buffer.get_start_iter())
-        view.prompt_clipboard_ready(clipboard, None, old_revision)
+        view.insert_pasted_prompt('差し替え', old_revision)
         assert buffer.get_char_count() == len('短いお願い')
         for separator in ('\r', '\r\n', '\u2029'):
             assert not view.prompt_fits(separator * 2_000)
@@ -70,16 +67,28 @@ def run(_):
         assert buffer.get_char_count() == 100_000
         buffer.set_text('依頼')
         # Exercise GTK's paste action and asynchronous clipboard read as well.
+        buffer.set_text('')
         clipboard = view.input.get_clipboard()
-        clipboard.set('貼り付け')
-        buffer.select_range(buffer.get_start_iter(), buffer.get_end_iter())
+        assert clipboard.set_content(Gdk.ContentProvider.new_for_bytes(
+            'text/plain;charset=utf-8', GLib.Bytes.new(('貼り付け').encode('utf-8'))))
         view.input.emit('paste-clipboard')
         deadline = time.monotonic() + 3
         while buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) != '貼り付け':
             if time.monotonic() > deadline:
-                raise AssertionError('Clipboard paste timed out')
+                raise AssertionError(view.status.get_text())
             GLib.MainContext.default().iteration(False)
             time.sleep(.001)
+        view.status.set_text('検証中')
+        assert clipboard.set_content(Gdk.ContentProvider.new_for_bytes(
+            'text/plain;charset=utf-8', GLib.Bytes.new(('😀' * 100_001).encode('utf-8'))))
+        view.input.emit('paste-clipboard')
+        deadline = time.monotonic() + 3
+        while '10万文字' not in view.status.get_text():
+            if time.monotonic() > deadline:
+                raise AssertionError('Oversized clipboard paste was not rejected')
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.001)
+        assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == '貼り付け'
         view.event('user', {'text': '依頼'})
         view.event('assistant', {'item_id': 'answer', 'text': '回答'})
         assert '依頼' in view.conversation_text()

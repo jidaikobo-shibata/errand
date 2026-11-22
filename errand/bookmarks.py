@@ -5,6 +5,8 @@ from pathlib import Path
 import tempfile
 from uuid import uuid4
 
+from chat_foundation.core.prompt_limits import PROMPT_LIMIT_MESSAGE, fits_prompt
+
 
 def valid_text(value):
     # GTK strings are UTF-8 and NUL-terminated. Reject values that would
@@ -70,6 +72,8 @@ class Bookmarks:
         self.items = checked
 
     def save(self, name, text, key=None):
+        if isinstance(text, str) and not fits_prompt(text):
+            raise ValueError(PROMPT_LIMIT_MESSAGE)
         key = key or str(uuid4())
         item = {'id': key, 'name': name, 'text': text}
         items = [item if old['id'] == key else dict(old) for old in self.items]

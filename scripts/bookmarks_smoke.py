@@ -13,6 +13,18 @@ def check():
         view = app.window.current
         menu = view.bookmark_button
         key = app.bookmarks.save('納品前チェック', '報告書を確認してください。')
+        oversized = '行\n' * 2_000
+        try:
+            app.bookmarks.save('長いお願い', oversized)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('Oversized bookmark was saved')
+        view.input.get_buffer().set_text('下書き')
+        menu.choose({'text': oversized})
+        assert app.window.tabs.get_n_pages() == 1
+        assert menu.prompt() == '下書き'
+        view.input.get_buffer().set_text('')
         menu.refresh()
         menu.popup()
         assert menu.menu.get_visible()

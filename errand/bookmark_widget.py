@@ -53,7 +53,7 @@ class BookmarkMenu(Gtk.MenuButton):
         scroll.set_child(choices)
         box.append(scroll)
         save = Gtk.Button(label='今の入力を保存…', sensitive=bool(self.prompt().strip()) and not self.store.error)
-        save.connect('clicked', lambda _: self.edit(text=self.prompt()))
+        save.connect('clicked', self.save_current_prompt)
         box.append(save)
         manage = Gtk.Button(label='管理…')
         manage.connect('clicked', lambda _: self.manage())
@@ -63,6 +63,14 @@ class BookmarkMenu(Gtk.MenuButton):
     def prompt(self):
         buffer = self.view.input.get_buffer()
         return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+
+    def save_current_prompt(self, _button):
+        if not self.view.prompt_input.ready_for("保存"):
+            self.menu.popdown()
+            return
+        text = self.prompt()
+        if text.strip() and not self.store.error:
+            self.edit(text=text)
 
     def choose(self, item):
         self.menu.popdown()

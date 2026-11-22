@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline bookmark UI checks; use a private Wayland display."""
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from errand.ui import Application, GLib, Gtk
@@ -13,6 +13,26 @@ def check():
     try:
         view = app.window.current
         menu = view.bookmark_button
+        view.input.get_buffer().set_text('翻訳してください。')
+        menu.refresh()
+        save_current = next(child for child in menu.menu.get_child()
+                            if isinstance(child, Gtk.Button) and child.get_label() == '今の入力を保存…')
+        with patch.object(menu, 'edit') as edit:
+            view.input.emit('preedit-changed', '変換中')
+            save_current.emit('clicked')
+            edit.assert_not_called()
+            assert '変換を確定' in view.status.get_text()
+            view.input.emit('preedit-changed', '')
+            view.prompt_input.read_text(Mock())
+            save_current.emit('clicked')
+            edit.assert_not_called()
+            assert '入力欄に反映' in view.status.get_text()
+            assert view.prompt_input.pending is not None
+            view.prompt_input.cancel()
+            view.input.get_buffer().set_text('翻訳してください。本文')
+            save_current.emit('clicked')
+            edit.assert_called_once_with(text='翻訳してください。本文')
+        view.input.get_buffer().set_text('')
         key = app.bookmarks.save('納品前チェック', '報告書を確認してください。')
         oversized = '長' * 4_097
         try:

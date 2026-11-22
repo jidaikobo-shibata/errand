@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from errand.ui import Application, GLib, Gtk
+from errand.ui import Application, Gdk, GLib, Gtk
 
 app = Application(smoke=True, isolated=True)
 errors = []
@@ -25,6 +25,15 @@ def check():
         assert app.window.tabs.get_n_pages() == 1 and not menu.prompt()
         assert '変換を確定' in view.status.get_text()
         view.input.emit('preedit-changed', '')
+        app.window.set_focus(view.input)
+        assert app.window.get_focus() is view.input
+        view.input.emit('preedit-changed', '変換中')
+        assert not app.window.key_controller.emit('key-pressed', Gdk.KEY_Escape, 0, Gdk.ModifierType(0))
+        assert app.window.get_visible()
+        view.input.emit('preedit-changed', '')
+        assert app.window.key_controller.emit('key-pressed', Gdk.KEY_Escape, 0, Gdk.ModifierType(0))
+        assert not app.window.get_visible()
+        app.window.present()
         menu.popup()
         save_current = menu.save_current_button
         assert menu.menu.get_visible() and not save_current.get_sensitive()

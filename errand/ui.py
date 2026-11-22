@@ -107,6 +107,10 @@ class Window(Adw.ApplicationWindow):
         return True
 
     def key(self, controller, keyval, keycode, state):
+        if (keyval == Gdk.KEY_Escape and self.current
+                and self.get_focus() is self.current.input
+                and self.current.prompt_input.preediting):
+            return False
         if self.current and self.current.bookmark_button.menu.get_visible() and keyval == Gdk.KEY_Escape:
             self.current.bookmark_button.menu.popdown()
             return True

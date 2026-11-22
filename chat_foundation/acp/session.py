@@ -185,9 +185,11 @@ class Session:
             if self._closed or self._loading_models:
                 return False
             self._loading_models = True
-        self._emit('models_state', loading=True)
-        self._pool.submit(self._load_models, self._generation)
-        return True
+            generation = self._generation
+            self._emit('models_state', generation, loading=True)
+            if self._current(generation):
+                self._pool.submit(self._load_models, generation)
+            return True
 
     def _load_models(self, generation):
         try:
@@ -200,8 +202,9 @@ class Session:
                     'CLIの起動・接続に失敗しました。実行ファイル、APIキー、CLIの対応バージョンを確認してください。')
                 self._emit('models_error', generation, message=message)
         finally:
-            self._loading_models = False
-            self._emit('models_state', loading=False)
+            with self._lock:
+                self._loading_models = False
+                self._emit('models_state', loading=False)
 
     def set_approval_reviewer(self, reviewer):
         # A persisted Codex choice must not silently become an ACP auto-allow mode.
@@ -253,10 +256,11 @@ class Session:
             self._item_id = uuid.uuid4().hex
             self._tools.clear()
             generation = self._generation
-        display = text + ('\n\n対象ファイル:\n' + '\n'.join(paths) if paths else '')
-        self._emit('user', generation, text=display, started_at=time.monotonic())
-        self._emit('state', generation, busy=True, message=f'{self.assistant_name}に接続しています…')
-        self._pool.submit(self._send, generation, text, model, prompt)
+            display = text + ('\n\n対象ファイル:\n' + '\n'.join(paths) if paths else '')
+            self._emit('user', generation, text=display, started_at=time.monotonic())
+            self._emit('state', generation, busy=True, message=f'{self.assistant_name}に接続しています…')
+            if self._current(generation):
+                self._pool.submit(self._send, generation, text, model, prompt)
 
     def _send(self, generation, text, model, prompt):
         server = None

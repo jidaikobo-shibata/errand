@@ -359,6 +359,22 @@ class ACPTests(unittest.TestCase):
         self.assertTrue(sent.is_set())
         self.assertEqual([kind for kind, _ in events if kind in ('reset', 'user')], ['reset', 'user'])
 
+    def test_close_during_initial_notification_does_not_submit_to_closed_pool(self):
+        for operation, signal in (('send', 'user'), ('load_models', 'models_state')):
+            with self.subTest(operation=operation):
+                session, _, _ = self.make_session()
+
+                def close_on_event(kind, _):
+                    if kind == signal:
+                        session.close()
+
+                with patch.object(session, 'emit', side_effect=close_on_event):
+                    if operation == 'send':
+                        session.send('next')
+                    else:
+                        session.load_models()
+                self.assertTrue(session._closed)
+
     def test_send_after_reset_waits_for_previous_transport_stop(self):
         session, events, launches = self.make_session()
         stopping, release, waiting = (threading.Event() for _ in range(3))

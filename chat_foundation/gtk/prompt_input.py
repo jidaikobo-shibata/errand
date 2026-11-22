@@ -12,6 +12,17 @@ TEXT_DROP_ACTIONS = Gdk.DragAction.COPY | Gdk.DragAction.MOVE
 TEXT_FORMATS = ("text/plain;charset=utf-8", "UTF8_STRING", "text/plain")
 
 
+class PromptTextView(Gtk.TextView):
+    """Use the same explicit delete path for the context menu and keyboard."""
+
+    def delete_selection_action(self, _name, _parameter):
+        if self.get_editable() and self.get_buffer().get_has_selection():
+            self.emit("delete-from-cursor", Gtk.DeleteType.CHARS, 1)
+
+
+PromptTextView.install_action("selection.delete", None, PromptTextView.delete_selection_action)
+
+
 class PromptInput:
     def __init__(self, view, report_limit, report_error):
         self.view = view

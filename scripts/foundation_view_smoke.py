@@ -127,7 +127,8 @@ def run(_):
         for delete in (
                 lambda: view.input.emit('delete-from-cursor', Gtk.DeleteType.CHARS, 1),
                 lambda: view.input.emit('backspace'),
-                lambda: view.input.emit('cut-clipboard')):
+                lambda: view.input.emit('cut-clipboard'),
+                lambda: view.input.activate_action('selection.delete', None)):
             buffer.set_text('abc')
             buffer.insert_at_cursor('d')
             buffer.select_range(buffer.get_start_iter(), buffer.get_iter_at_offset(1))

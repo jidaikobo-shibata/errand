@@ -2,7 +2,7 @@
 from gi.repository import Adw, GLib, Gtk, Pango
 
 from chat_foundation.core.prompt_limits import PROMPT_LIMIT_MESSAGE, fits_prompt
-from chat_foundation.gtk.prompt_input import PromptInput
+from chat_foundation.gtk.prompt_input import PromptInput, PromptTextView
 
 
 class BookmarkMenu(Gtk.MenuButton):
@@ -89,7 +89,7 @@ class BookmarkMenu(Gtk.MenuButton):
         body.append(name_list)
         label = Gtk.Label(label='依頼文', xalign=0)
         body.append(label)
-        editor = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
+        editor = PromptTextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
         editor.update_property([Gtk.AccessibleProperty.LABEL], ['依頼文'])
         text = item['text'] if item else text
         # Keep older oversized prompts editable without wrapping long lines.

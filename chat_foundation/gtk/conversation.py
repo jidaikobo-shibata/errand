@@ -20,7 +20,7 @@ from .elicitation_widget import ElicitationView
 from ..core.controller import ConversationController
 from ..core.timing import ResponseTiming
 from ..core.prompt_limits import PROMPT_LIMIT_MESSAGE, fits_prompt
-from .prompt_input import PromptInput
+from .prompt_input import PromptInput, PromptTextView
 
 
 
@@ -310,7 +310,7 @@ class Conversation(Gtk.Box):
         """)
         Gtk.StyleContext.add_provider_for_display(
             self.get_display(), self.input_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        self.input = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
+        self.input = PromptTextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
         self.prompt_input = PromptInput(self.input, self.report_prompt_limit, self.status.set_text)
         self.input.get_buffer().connect("changed", self.prompt_edited)
         self.input.get_buffer().connect("mark-set", self.prompt_cursor_moved)

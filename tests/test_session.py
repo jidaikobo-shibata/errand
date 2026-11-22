@@ -174,6 +174,39 @@ class SessionTests(unittest.TestCase):
         finally:
             release.set()
 
+    def test_pending_interrupt_does_not_wait_for_early_approval_replay(self):
+        session = self.session
+        server = Mock()
+        session._server, session._thread_id = server, "thread"
+        replying, release, interrupted = (threading.Event() for _ in range(3))
+
+        def request(method, params):
+            response = Future()
+            if method == "turn/start":
+                session.interrupt()
+                session._request(session._generation, {"id": "old-approval",
+                    "method": "item/commandExecution/requestApproval",
+                    "params": {"threadId": "thread", "turnId": "old"}})
+                response.set_result({"turn": {"id": "new", "status": "inProgress"}})
+            else:
+                self.assertEqual((method, params["turnId"]), ("turn/interrupt", "new"))
+                interrupted.set()
+                response.set_result({})
+            return response
+
+        def reject(_):
+            replying.set()
+            release.wait(3)
+
+        server.request.side_effect = request
+        server.reject.side_effect = reject
+        try:
+            session.send("test")
+            self.assertTrue(replying.wait(1))
+            self.assertTrue(interrupted.wait(1))
+        finally:
+            release.set()
+
     def test_scoped_approvals_wait_for_turn_and_reject_stale_ids(self):
         session = self.session
         server = Mock()

@@ -324,11 +324,10 @@ class Session:
                     self._finish_turn(completion if completion is not None else turn)
                 elif self._busy:
                     self._emit("state", busy=True, message="実行中…")
-                interrupt = self._busy and self._interrupt_requested
+                if self._busy and self._interrupt_requested:
+                    self._background_cleanup(lambda: self._interrupt(generation, submission_id))
             for request in early_requests:
                 self._request(generation, request, replay_submission=submission_id)
-            if interrupt:
-                self._interrupt(generation, submission_id)
         except Exception as error:
             with self._lock:
                 if not self._current(generation):

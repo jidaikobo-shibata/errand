@@ -501,6 +501,8 @@ class Conversation(Gtk.Box):
         self.status.set_text(PROMPT_LIMIT_MESSAGE + advice)
 
     def recall_prompt(self, direction):
+        if self.prompt_input.preediting or self.prompt_input.pending is not None:
+            return False
         buffer = self.input.get_buffer()
         if not self.prompt_history or (self._prompt_history_index is None and buffer.get_char_count()):
             return False

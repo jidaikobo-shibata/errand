@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check per-tab prompt recall, acceptance and draft preservation."""
 from pathlib import Path
+from unittest.mock import Mock
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from errand.ui import Application, Gdk, GLib, Gtk
@@ -34,6 +35,16 @@ def verify(_):
             view.pending_submission = (draft, {}, sent)
             view.event('submitted', {'text': sent})
         assert view.prompt_history == ['最初のお願い\n二行目', '次のお願い']
+        view.prompt_input.read_text(Mock())
+        request = view.prompt_input.pending
+        assert not press(Gdk.KEY_Up)
+        assert view.prompt_input.pending is request and not request.is_cancelled()
+        view.prompt_input.cancel()
+        view.input.emit('preedit-changed', '変換中')
+        assert not press(Gdk.KEY_Up)
+        assert not press(Gdk.KEY_Down)
+        assert not text()
+        view.input.emit('preedit-changed', '')
         assert not text()
         assert press(Gdk.KEY_Up) and text() == '次のお願い'
         assert press(Gdk.KEY_Up) and text() == '最初のお願い\n二行目'

@@ -330,6 +330,13 @@ def run(_):
         assert '依頼' in view.conversation_text()
         assert '回答' in view.conversation_text()
         view.selected_model = Mock(return_value={'model': 'test-model'})
+        assert not view.send_button.get_focus_on_click()
+        view.input.emit('preedit-changed', '変換中')
+        view.send_button.emit('clicked')
+        view.send(None)
+        session.send.assert_not_called()
+        assert '変換を確定' in view.status.get_text()
+        view.input.emit('preedit-changed', '')
         view.navigate_messages('first')
         assert not view._follow_bottom
         view.send(None)

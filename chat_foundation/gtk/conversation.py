@@ -342,7 +342,7 @@ class Conversation(Gtk.Box):
         self.file_drop.connect("drop", self.drop_files)
         self.add_controller(self.file_drop)
         row = Gtk.Box(spacing=8)
-        self.send_button = Gtk.Button(label="送信", sensitive=False)
+        self.send_button = Gtk.Button(label="送信", sensitive=False, focus_on_click=False)
         self.send_button.add_css_class("suggested-action")
         self.send_button.connect("clicked", self.send)
         self.bookmark_button = app.create_bookmark_menu(self)
@@ -576,6 +576,9 @@ class Conversation(Gtk.Box):
             self.remove_attachment(path)
 
     def send(self, _):
+        if self.prompt_input.preediting:
+            self.status.set_text("文字の変換を確定してから送信してください。")
+            return
         buffer = self.input.get_buffer()
         text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)
         try:

@@ -54,6 +54,7 @@ class Session:
         self._generation = 0
         self._closed = self._busy = self._loading_models = False
         self._server = self._session_id = None
+        self._initializing_disconnected = False
         self._models = []
         self._supports_model_selection = False
         self._requests = {}
@@ -109,12 +110,13 @@ class Session:
             spec = self.launch(self._scratch, self.instructions)
             server = self.process_factory(
                 spec['command'], spec['cwd'], lambda m: self._event(generation, m),
-                lambda m: self._request(generation, m), lambda _: self._disconnected(generation),
+                lambda m: self._request(generation, m), lambda _: self._disconnected(generation, server),
                 environment=spec['environment'], jsonrpc='2.0', label=self.assistant_name)
             with self._lock:
                 if not self._current(generation):
                     raise RpcError('接続を終了しました。')
                 self._server = server
+                self._initializing_disconnected = False
             server.start()
             result = server.request('initialize', {
                 'protocolVersion': 1, 'clientCapabilities': {},
@@ -148,7 +150,7 @@ class Session:
             if isinstance(current, str) and current not in excluded and not any(e['model'] == current for e in entries):
                 entries.insert(0, {'model': current, 'displayName': current, 'supportedReasoningEfforts': []})
             with self._lock:
-                if not self._current(generation):
+                if not self._current(generation) or self._server is not server or self._initializing_disconnected:
                     raise RpcError('接続を終了しました。')
                 self._session_id = result['sessionId']
                 self._models = entries
@@ -554,12 +556,17 @@ class Session:
         if server:
             self._stop_connection(server)
 
-    def _disconnected(self, generation):
+    def _disconnected(self, generation, server=None):
         # Pending requests fail on the reader thread; the waiting worker owns cleanup.
         with self._lock:
+            if (not self._current(generation) or not self._server
+                    or (server is not None and server is not self._server)):
+                return
+            if self._session_id is None:
+                self._initializing_disconnected = True
+                return
             summarizing = self._summary is not None
-            if (not self._current(generation) or (self._busy and not summarizing)
-                    or (self._loading_models and self._session_id is None) or not self._server):
+            if self._busy and not summarizing:
                 return
             old = self._detach_connection()
             self._generation += 1

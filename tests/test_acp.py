@@ -678,6 +678,38 @@ class ACPTests(unittest.TestCase):
         self.assertEqual(len(models), 1)
         self.assertEqual(models[0]['default_model'], session.default_model)
 
+    def test_disconnect_during_initialization_never_publishes_a_dead_session(self):
+        server = Mock()
+        events = []
+        disconnected = None
+
+        def factory(command, cwd, on_event, on_request, on_disconnect, **kwargs):
+            nonlocal disconnected
+            disconnected = on_disconnect
+            return server
+
+        def request(method, params):
+            result = Future()
+            if method == 'initialize':
+                result.set_result({'protocolVersion': 1})
+            else:
+                result.set_result({'sessionId': 'closed'})
+                disconnected('transport exited')
+            return result
+
+        server.request.side_effect = request
+        session = Session(lambda kind, data: events.append((kind, data)), instructions='',
+                          summary_instructions='', process_factory=factory,
+                          launch=lambda *_: {'command': [], 'cwd': '.', 'environment': {}})
+        self.addCleanup(session.close)
+        self.assertTrue(session.load_models())
+        self.until(lambda: any(kind == 'models_state' and not data['loading']
+                               for kind, data in events))
+        self.assertIsNone(session._server)
+        self.assertFalse(any(kind == 'models' for kind, _ in events))
+        self.assertTrue(any(kind == 'models_error' for kind, _ in events))
+        server.close.assert_called_once_with()
+
     def test_summary_reserves_tab_and_ignores_a_second_completion(self):
         session, events, _ = self.make_session()
         child = Mock()

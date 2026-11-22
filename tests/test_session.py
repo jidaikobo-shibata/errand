@@ -696,6 +696,24 @@ class SessionTests(unittest.TestCase):
         server.close.assert_called_once_with()
         self.assertFalse(session.busy)
 
+    def test_codex_completion_is_delivered_before_idle_disconnect_notice(self):
+        session = self.session
+        deliveries = []
+        session.dispatch = deliveries.append
+        server = session._server = Mock()
+        session._thread_id, session._turn_id, session._busy = "thread", "turn", True
+        generation = session._generation
+
+        session._event(generation, {"method": "turn/completed", "params": {
+            "turn": {"id": "turn", "status": "completed"}}})
+        session._disconnected(generation, "connection ended")
+        for deliver in deliveries:
+            deliver()
+
+        states = [data for kind, data in self.events if kind == "state"]
+        self.assertEqual([data.get("status") for data in states], ["completed", None])
+        self.assertTrue(states[-1]["idle_disconnect"])
+
     def test_forced_interrupt_keeps_queued_transcript_until_reset(self):
         session = self.session
         deliveries = []

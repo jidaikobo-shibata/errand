@@ -80,10 +80,10 @@ class Session:
     def thread_id(self):
         return self._thread_id
 
-    def _emit(self, kind, **data):
+    def _emit(self, kind, *, conversation_scoped=False, **data):
         generation = self._generation
         conversation_generation = self._conversation_generation
-        transcript_event = kind in {"user", "submitted", "delta", "assistant"}
+        transcript_event = conversation_scoped or kind in {"user", "submitted", "delta", "assistant"}
 
         summary_token = self._summary_result_token if kind == "summary" else None
 
@@ -422,7 +422,7 @@ class Session:
         messages = {"completed": "入力を待っています。", "interrupted": "中断しました。", "failed": "作業に失敗しました。"}
         if turn.get("error"):
             self._emit("error", message=turn["error"].get("message", str(turn["error"])))
-        self._emit("state", busy=False, message=messages.get(status, status), status=status)
+        self._emit("state", conversation_scoped=True, busy=False, message=messages.get(status, status), status=status)
 
     def _request(self, generation, message, *, replay_submission=None):
         from ..core.elicitation import confirmation_key
@@ -615,6 +615,7 @@ class Session:
             if old:
                 self._stopping_servers.add(old)
                 self._background_cleanup(lambda: self._stop_detached_server(old))
+            was_busy = self._busy
             self._generation += 1
             self._busy = self._summary is not None
             self._starting_turn = False
@@ -630,7 +631,8 @@ class Session:
             if self._summary is not None:
                 self._emit("state", busy=True, message="引き継ぎ用の要約を作成中…")
             else:
-                self._emit("state", busy=False, message="接続が終了しました。次の送信で新しい会話として再接続します。")
+                self._emit("state", busy=False, idle_disconnect=not was_busy,
+                           message="接続が終了しました。次の送信で新しい会話として再接続します。")
 
     def _wait_for_server_stops(self):
         with self._stop_changed:

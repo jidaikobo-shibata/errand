@@ -47,7 +47,7 @@ class Session:
         self._thread_id = None
         self._turn_id = None
         self._starting_turn = False
-        self._early_completion = None
+        self._early_completions = {}
         self._submission_id = 0
         self._busy = False
         self._interrupt_requested = False
@@ -293,7 +293,8 @@ class Session:
                     return
                 turn = result.get("turn", {})
                 self._starting_turn = False
-                completion, self._early_completion = self._early_completion, None
+                completion = self._early_completions.get(turn.get("id"))
+                self._early_completions.clear()
                 self._emit("submitted", text=text)
                 if completion is not None or turn.get("status") in {"completed", "failed", "interrupted"}:
                     self._finish_turn(completion if completion is not None else turn)
@@ -312,7 +313,7 @@ class Session:
                     self._stopping_servers.add(failed)
                 self._thread_id = self._turn_id = None
                 self._starting_turn = False
-                self._early_completion = None
+                self._early_completions.clear()
                 self._requests.clear()
                 self._items.clear()
                 self._mcp_confirmations.clear()
@@ -352,9 +353,10 @@ class Session:
                 self._emit("output", item_id=params.get("itemId", ""), text=params.get("delta", ""))
             elif method == "turn/completed":
                 turn = params.get("turn", {})
-                if self._starting_turn:
-                    self._early_completion = turn
-                elif self._busy:
+                turn_id = turn.get("id")
+                if self._starting_turn and turn_id:
+                    self._early_completions[turn_id] = turn
+                elif self._busy and self._turn_id and turn_id == self._turn_id:
                     self._finish_turn(turn)
             elif method == "serverRequest/resolved":
                 self._requests.pop(params.get("requestId"), None)
@@ -499,7 +501,7 @@ class Session:
             self._generation += 1
             self._busy = False
             self._starting_turn = False
-            self._early_completion = None
+            self._early_completions.clear()
             self._thread_id = self._turn_id = None
             self._requests.clear()
             self._items.clear()

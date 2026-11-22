@@ -36,6 +36,27 @@ class SessionTests(unittest.TestCase):
                     if kind == "submitted" or (kind == "state" and not data["busy"])]
         self.assertEqual(relevant, ["submitted", "state"])
 
+    def test_previous_completion_does_not_finish_a_new_submission(self):
+        session = self.session
+        server = Mock()
+        session._server, session._thread_id = server, "thread"
+        previous = {"method": "turn/completed", "params": {"turn": {"id": "old", "status": "completed"}}}
+
+        def start(*_):
+            session._event(session._generation, previous)
+            result = Future()
+            result.set_result({"turn": {"id": "new", "status": "inProgress"}})
+            return result
+
+        server.request.side_effect = start
+        session.send("next")
+        self.wait(lambda: session._turn_id == "new")
+        session._event(session._generation, previous)
+        self.assertTrue(session.busy)
+        session._event(session._generation, {"method": "turn/completed", "params": {
+            "turn": {"id": "new", "status": "completed"}}})
+        self.finished()
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

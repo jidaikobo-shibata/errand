@@ -111,8 +111,8 @@ class Session:
                 stopping.wait()
             spec = self.launch(self._scratch, self.instructions)
             server = self.process_factory(
-                spec['command'], spec['cwd'], lambda m: self._event(generation, m),
-                lambda m: self._request(generation, m), lambda _: self._disconnected(generation, server),
+                spec['command'], spec['cwd'], lambda m: self._event(generation, server, m),
+                lambda m: self._request(generation, server, m), lambda _: self._disconnected(generation, server),
                 environment=spec['environment'], jsonrpc='2.0', label=self.assistant_name)
             with self._lock:
                 if not self._current(generation):
@@ -331,9 +331,10 @@ class Session:
                        'failed': '作業に失敗しました。', 'incomplete': '作業が途中で終了しました。'}[status]
             self._emit('state', generation, busy=False, message=message, status=status)
 
-    def _event(self, generation, message):
+    def _event(self, generation, server, message):
         with self._lock:
-            if not self._current(generation) or message.get('method') != 'session/update':
+            if (not self._current(generation) or self._server is not server
+                    or message.get('method') != 'session/update'):
                 return
             params = message.get('params') or {}
             if params.get('sessionId') != self._session_id or not self._busy:
@@ -358,11 +359,11 @@ class Session:
                            'command': tool.get('title', '作業'), 'details': tool},
                            completed=tool.get('status') in ('completed', 'failed'))
 
-    def _request(self, generation, message):
+    def _request(self, generation, server, message):
         with self._lock:
-            server = self._server
-            if not server or not self._current(generation):
+            if self._server is not server or not self._current(generation):
                 return
+            turn_id = self._item_id
             method, request_id = message.get('method'), message['id']
             if method == 'session/request_permission':
                 outcome, event = self._permission_request(generation, request_id, message.get('params') or {})
@@ -374,7 +375,9 @@ class Session:
             server.respond(request_id, {'outcome': outcome})
             if event is not None:
                 kind, data = event
-                self._emit(kind, generation, **data)
+                with self._lock:
+                    if self._server is server and self._item_id == turn_id:
+                        self._emit(kind, generation, **data)
 
     def _permission_request(self, generation, request_id, params):
         cancelled = {'outcome': 'cancelled'}

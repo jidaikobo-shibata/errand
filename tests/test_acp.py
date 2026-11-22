@@ -792,6 +792,23 @@ class ACPTests(unittest.TestCase):
         self.assertIs(session._server, second)
         second.close.assert_not_called()
 
+    def test_replaced_transport_cannot_deliver_updates_or_permissions(self):
+        session, events, _ = self.make_session()
+        current = session._server
+        old = Mock()
+        session._busy, session._item_id = True, 'new-turn'
+        session_id = session._session_id
+        session._event(session._generation, old, {'method': 'session/update', 'params': {
+            'sessionId': session_id, 'update': {'sessionUpdate': 'agent_message_chunk',
+                                               'content': {'type': 'text', 'text': 'old output'}}}})
+        session._request(session._generation, old, {'id': 'old-request',
+            'method': 'session/request_permission', 'params': {'sessionId': session_id,
+                'options': [{'optionId': 'allow', 'kind': 'allow_once'}]}})
+        self.assertFalse(any(kind in ('delta', 'request') for kind, _ in events))
+        self.assertFalse(session._requests)
+        old.respond.assert_not_called()
+        self.assertIs(session._server, current)
+
     def test_summary_reserves_tab_and_ignores_a_second_completion(self):
         session, events, _ = self.make_session()
         child = Mock()

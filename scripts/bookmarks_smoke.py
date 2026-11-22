@@ -27,6 +27,20 @@ def check():
         view.input.emit('preedit-changed', '')
         app.window.set_focus(view.input)
         assert app.window.get_focus() is view.input
+        input_buffer = view.input.get_buffer()
+        input_buffer.set_text('abc')
+        input_buffer.place_cursor(input_buffer.get_iter_at_offset(1))
+        control = Gdk.ModifierType.CONTROL_MASK
+        view.input.emit('preedit-changed', '変換中')
+        for keyval in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Home, Gdk.KEY_End):
+            assert not app.window.key_controller.emit('key-pressed', keyval, 0, control)
+            assert input_buffer.get_iter_at_mark(input_buffer.get_insert()).get_offset() == 1
+        view.input.emit('preedit-changed', '')
+        for keyval, offset in ((Gdk.KEY_Up, 0), (Gdk.KEY_Down, 3),
+                               (Gdk.KEY_Home, 0), (Gdk.KEY_End, 3)):
+            assert app.window.key_controller.emit('key-pressed', keyval, 0, control)
+            assert input_buffer.get_iter_at_mark(input_buffer.get_insert()).get_offset() == offset
+        input_buffer.set_text('')
         view.input.emit('preedit-changed', '変換中')
         assert not app.window.key_controller.emit('key-pressed', Gdk.KEY_Escape, 0, Gdk.ModifierType(0))
         assert app.window.get_visible()

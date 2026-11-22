@@ -107,9 +107,12 @@ class Window(Adw.ApplicationWindow):
         return True
 
     def key(self, controller, keyval, keycode, state):
-        if (keyval == Gdk.KEY_Escape and self.current
-                and self.get_focus() is self.current.input
-                and self.current.prompt_input.preediting):
+        modifiers = state & Gtk.accelerator_get_default_mod_mask()
+        prompt_has_focus = self.current is not None and self.get_focus() is self.current.input
+        prompt_boundary_key = (modifiers == Gdk.ModifierType.CONTROL_MASK
+                               and keyval in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Home, Gdk.KEY_End))
+        if (prompt_has_focus and self.current.prompt_input.preediting
+                and (keyval == Gdk.KEY_Escape or prompt_boundary_key)):
             return False
         if self.current and self.current.bookmark_button.menu.get_visible() and keyval == Gdk.KEY_Escape:
             self.current.bookmark_button.menu.popdown()
@@ -121,7 +124,6 @@ class Window(Adw.ApplicationWindow):
             if keyval == Gdk.KEY_Escape:
                 self.current.model_popover.popdown()
                 return True
-        modifiers = state & Gtk.accelerator_get_default_mod_mask()
         if self.close_dialog is None:
             current_key = key_signature(keyval, modifiers)
             for action in ACTIONS:
@@ -132,9 +134,7 @@ class Window(Adw.ApplicationWindow):
                 and self.current.input.has_focus() and keyval in (Gdk.KEY_Up, Gdk.KEY_Down)):
             if self.current.recall_prompt(-1 if keyval == Gdk.KEY_Up else 1):
                 return True
-        if (modifiers == Gdk.ModifierType.CONTROL_MASK and self.close_dialog is None
-                and self.current and self.current.input.has_focus()
-                and keyval in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Home, Gdk.KEY_End)):
+        if prompt_boundary_key and self.close_dialog is None and prompt_has_focus:
             view = self.current.input
             buffer = view.get_buffer()
             buffer.place_cursor(buffer.get_start_iter() if keyval in (Gdk.KEY_Up, Gdk.KEY_Home)

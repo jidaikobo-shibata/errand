@@ -1,6 +1,8 @@
 """ACP v1 conversation controller using the shared conversation events."""
 from concurrent.futures import ThreadPoolExecutor
+import logging
 from pathlib import Path
+import shutil
 import tempfile
 import threading
 import time
@@ -47,7 +49,8 @@ class Session:
         self._lock = threading.RLock()
         self._connect_lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix='acp')
-        self._scratch = tempfile.TemporaryDirectory(prefix='chat-acp-')
+        # Only remove the working directory after the transport has stopped.
+        self._scratch = tempfile.mkdtemp(prefix='chat-acp-')
         self._generation = 0
         self._closed = self._busy = self._loading_models = False
         self._server = self._session_id = None
@@ -62,7 +65,7 @@ class Session:
         self._cancel_notice_turn = None
         self._stopping_turn = None
         self._connection_stop = None
-        self._connection_stop_failed = False
+        self._failed_server = None
         self._deferred_finish = None
         self._summary = None
 
@@ -89,7 +92,7 @@ class Session:
                 with self._lock:
                     if not self._current(generation):
                         raise RpcError('接続を終了しました。')
-                    if self._connection_stop_failed:
+                    if self._failed_server:
                         raise RpcError(STOP_FAILED)
                     if self._server and self._session_id:
                         return self._server
@@ -97,7 +100,7 @@ class Session:
                     if stopping is None:
                         break
                 stopping.wait()
-            spec = self.launch(self._scratch.name, self.instructions)
+            spec = self.launch(self._scratch, self.instructions)
             server = self.process_factory(
                 spec['command'], spec['cwd'], lambda m: self._event(generation, m),
                 lambda m: self._request(generation, m), lambda _: self._disconnected(generation),
@@ -173,7 +176,7 @@ class Session:
         except Exception:
             if self._current(generation):
                 self._dispose_connection()
-                message = STOP_FAILED if self._connection_stop_failed else (
+                message = STOP_FAILED if self._failed_server else (
                     'CLIの起動・接続に失敗しました。実行ファイル、APIキー、CLIの対応バージョンを確認してください。')
                 self._emit('models_error', generation, message=message)
         finally:
@@ -215,7 +218,7 @@ class Session:
                 raise RpcError('この会話は終了しています。')
             if self._busy:
                 raise RpcError('実行中です。完了を待つか、中断してください。')
-            if self._connection_stop_failed:
+            if self._failed_server:
                 raise RpcError(STOP_FAILED)
             if not text:
                 raise RpcError('お願いを入力してください。')
@@ -275,7 +278,7 @@ class Session:
         except Exception:
             if self._current(generation):
                 self._dispose_connection()
-                if not self._interrupt_requested and not self._connection_stop_failed:
+                if not self._interrupt_requested and not self._failed_server:
                     self._emit('error', generation, message=(
                         f'{self.assistant_name}の処理に失敗しました。CLIの認証・利用上限を確認してください。'
                         '次の送信は新しい会話として接続します。'))
@@ -299,7 +302,7 @@ class Session:
                 return
             cancelled = self._interrupt_requested or reason == 'cancelled'
             status = 'interrupted' if cancelled else 'completed' if reason == 'end_turn' else 'incomplete'
-            if reason == 'failed' or self._connection_stop_failed:
+            if reason == 'failed' or self._failed_server:
                 status = 'failed'
             if self._text:
                 self._emit('assistant', generation, item_id=self._item_id, text=self._text)
@@ -522,7 +525,7 @@ class Session:
             failed = True
         finally:
             with self._lock:
-                self._connection_stop_failed = failed
+                self._failed_server = server if failed else None
                 turn_id, self._stopping_turn = self._stopping_turn, None
                 self._connection_stop.set()
                 self._connection_stop = None
@@ -637,7 +640,15 @@ class Session:
             self._dispose_connection()
             with self._connect_lock:
                 self._wait_for_connection_stop()
-                self._scratch.cleanup()
+                if self._failed_server is not None:
+                    try:
+                        self._failed_server.close()
+                    except Exception:
+                        logging.getLogger(__name__).exception(
+                            'ACP transport did not stop on tab close; retaining %s', self._scratch)
+                        return
+                    self._failed_server = None
+                shutil.rmtree(self._scratch)
 
         if wait:
             cleanup()

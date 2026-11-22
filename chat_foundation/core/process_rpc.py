@@ -30,6 +30,7 @@ class JsonRpcProcess:
         self._next_id = 0
         self._process = None
         self._closed = False
+        self._stopped = False
         self._stderr = []
         self._readers = []
 
@@ -147,12 +148,12 @@ class JsonRpcProcess:
 
     def _close(self):
         with self._lock:
-            if self._closed:
-                return
+            first_close = not self._closed
             self._closed = True
-        self._fail_pending(RpcError("接続を終了しました。"))
+        if first_close:
+            self._fail_pending(RpcError("接続を終了しました。"))
         process = self._process
-        if not process:
+        if not process or self._stopped:
             return
         # Signal the entire private group, even if its original leader exited.
         self._signal_group(signal.SIGTERM)
@@ -171,6 +172,7 @@ class JsonRpcProcess:
             if not reader.is_alive():
                 stream.close()
         process.stdin.close()
+        self._stopped = True
 
     def _signal_group(self, sig):
         for attempt in range(2):

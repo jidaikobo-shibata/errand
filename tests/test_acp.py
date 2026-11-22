@@ -236,23 +236,46 @@ class ACPTests(unittest.TestCase):
         server = session._server
         prompt = Future()
         prompt.set_exception(OSError('prompt failed'))
-        stop = server.close
         original_request = server.request
+        process = server._process
+        scratch = Path(session._scratch)
         with patch.object(server, 'request', side_effect=lambda method, params:
                           prompt if method == 'session/prompt' else original_request(method, params)), \
-                patch.object(server, 'close', side_effect=TimeoutError('termination wait expired')):
+                patch.object(server, '_signal_group', side_effect=PermissionError('signal failed')):
+            session.send('test')
+            self.until(lambda: any(kind == 'state' and data.get('status') == 'failed'
+                                   for kind, data in events))
+            self.assertFalse(session.busy)
+            self.assertTrue(any(kind == 'error' and '停止を確認できません' in data['message']
+                                for kind, data in events))
+            with self.assertRaisesRegex(RuntimeError, '停止を確認できません'):
+                session.send('次の依頼')
+            self.assertEqual(len(launches), 1)
+            self.assertIsNone(process.poll())
+            self.assertTrue(scratch.exists())
+
+        session.close()
+        self.assertIsNotNone(process.poll())
+        self.assertFalse(scratch.exists())
+
+    def test_close_keeps_working_directory_if_transport_stop_retry_fails(self):
+        session, _, _ = self.make_session()
+        server = session._server
+        scratch = Path(session._scratch)
+        with tempfile.TemporaryDirectory() as cleanup:
+            self.addCleanup(server.close)
             try:
-                session.send('test')
-                self.until(lambda: any(kind == 'state' and data.get('status') == 'failed'
-                                       for kind, data in events))
-                self.assertFalse(session.busy)
-                self.assertTrue(any(kind == 'error' and '停止を確認できません' in data['message']
-                                    for kind, data in events))
-                with self.assertRaisesRegex(RuntimeError, '停止を確認できません'):
-                    session.send('次の依頼')
-                self.assertEqual(len(launches), 1)
+                with patch.object(server, '_signal_group', side_effect=PermissionError('signal failed')) as signal:
+                    session._dispose_connection()
+                    with self.assertLogs('chat_foundation.acp.session', level='ERROR'):
+                        session.close()
+                    self.assertEqual(signal.call_count, 2)
+                    self.assertIsNone(server._process.poll())
+                    self.assertTrue(scratch.is_dir())
             finally:
-                stop()
+                server.close()
+                if scratch.exists():
+                    scratch.rename(Path(cleanup) / 'scratch')
 
     def test_send_after_reset_waits_for_previous_transport_stop(self):
         session, events, launches = self.make_session()
@@ -398,7 +421,7 @@ class ACPTests(unittest.TestCase):
             self.until(lambda: not session._loading_models)
             session.send('hello')
             self.until(lambda: not session.busy)
-            self.assertEqual((Path(session._scratch.name) / 'mode.txt').read_text(), 'yolo')
+            self.assertEqual((Path(session._scratch) / 'mode.txt').read_text(), 'yolo')
             self.assertEqual(session._text, '回答です。')
             session.set_approval_mode('autoEdit')
             self.assertEqual(Settings(path=settings.path).get('gemini-approval-mode'), 'autoEdit')
@@ -422,13 +445,13 @@ class ACPTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 session.set_approval_mode('default')
             self.until(lambda: not session.busy)
-            self.assertEqual((Path(session._scratch.name) / 'mode.txt').read_text(), mode)
+            self.assertEqual((Path(session._scratch) / 'mode.txt').read_text(), mode)
             self.assertEqual(events[-1][1]['status'], 'completed')
         session.set_approval_mode('autoEdit')
         session.reset()
         session.send('again')
         self.until(lambda: not session.busy)
-        self.assertEqual((Path(session._scratch.name) / 'mode.txt').read_text(), 'autoEdit')
+        self.assertEqual((Path(session._scratch) / 'mode.txt').read_text(), 'autoEdit')
         session._available_modes = {'default'}
         with self.assertRaises(Exception):
             session.set_approval_mode('yolo')
@@ -471,7 +494,7 @@ class ACPTests(unittest.TestCase):
         for text in ('/not-a-cli-command', '$not-a-shell-command'):
             session.send(text)
             self.until(lambda: not session.busy)
-            self.assertFalse((Path(session._scratch.name) / 'slash-executed.txt').exists())
+            self.assertFalse((Path(session._scratch) / 'slash-executed.txt').exists())
 
     def test_interrupt_during_setup_does_not_wait_for_model_timeout(self):
         session, events, _ = self.make_session(arguments=('--slow-model',))
@@ -492,7 +515,7 @@ class ACPTests(unittest.TestCase):
 
     def test_file_creation_requires_once_permission_and_rejects_forever(self):
         session, events, _ = self.make_session()
-        target = Path(session._scratch.name) / 'output.txt'
+        target = Path(session._scratch) / 'output.txt'
         session.send('WRITE:' + str(target))
         self.until(lambda: bool(session._requests))
         self.assertFalse(target.exists())
@@ -511,7 +534,7 @@ class ACPTests(unittest.TestCase):
     def test_denial_cancellation_and_unknown_requests_never_write(self):
         for choice in ({'option_id': 'no'}, {'cancel': True}):
             session, events, _ = self.make_session()
-            target = Path(session._scratch.name) / 'output.txt'
+            target = Path(session._scratch) / 'output.txt'
             session.send('WRITE:' + str(target))
             self.until(lambda: bool(session._requests))
             request_id = next(iter(session._requests))
@@ -520,11 +543,11 @@ class ACPTests(unittest.TestCase):
             self.assertFalse(target.exists())
         session.send('UNSUPPORTED')
         self.until(lambda: not session.busy)
-        self.assertFalse((Path(session._scratch.name) / 'unexpected.txt').exists())
+        self.assertFalse((Path(session._scratch) / 'unexpected.txt').exists())
 
     def test_always_only_options_are_denied(self):
         session, events, _ = self.make_session()
-        target = Path(session._scratch.name) / 'output.txt'
+        target = Path(session._scratch) / 'output.txt'
         session.send('ALWAYS:' + str(target))
         self.until(lambda: not session.busy)
         self.assertFalse(target.exists())
@@ -558,7 +581,7 @@ class ACPTests(unittest.TestCase):
         session, events, _ = self.make_session(dispatch=callbacks.append)
         session.send('hello')
         self.until(lambda: not session.busy)
-        directory = Path(session._scratch.name)
+        directory = Path(session._scratch)
         session.close()
         for callback in callbacks:
             callback()
@@ -567,7 +590,7 @@ class ACPTests(unittest.TestCase):
 
     def test_file_references_and_independent_import(self):
         session, events, _ = self.make_session()
-        path = Path(session._scratch.name) / '日本語 % file.txt'
+        path = Path(session._scratch) / '日本語 % file.txt'
         path.write_text('offline')
         session.send('file', files=[str(path)])
         self.until(lambda: not session.busy)

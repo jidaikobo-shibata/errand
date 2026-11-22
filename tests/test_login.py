@@ -1,4 +1,5 @@
 from pathlib import Path
+from queue import Queue
 import shutil
 import sys
 import threading
@@ -106,6 +107,19 @@ class LoginTests(unittest.TestCase):
         self.assertTrue(self.finished.wait(3))
         self.assertNotIn("success", [kind for kind, _ in self.events])
         self.assertNotIn("error", [kind for kind, _ in self.events])
+
+    def test_cancel_suppresses_a_queued_browser_open(self):
+        callbacks = Queue()
+        self.login = Login(self.emit, dispatch=callbacks.put,
+                           command=self.command + ["--signed-out", "--wait-login"])
+        self.assertTrue(self.login.start())
+        callbacks.get(timeout=3)()  # Active state.
+        open_browser = callbacks.get(timeout=3)
+        self.login.cancel()
+        open_browser()
+        self.assertFalse(self.browser.is_set())
+        callbacks.get(timeout=3)()  # Finished state.
+        self.assertTrue(self.finished.is_set())
 
     def test_login_urls_require_official_https_origin(self):
         self.assertEqual(validate_login_url("https://auth.openai.com/oauth/authorize"),

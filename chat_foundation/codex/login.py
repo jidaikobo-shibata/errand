@@ -30,15 +30,19 @@ class Login:
         self._done = threading.Event()
         self._closed = False
         self._active = False
+        self._attempt = 0
         self._cancelled = False
         self._server = None
         self._notifications = {}
         self._login_id = None
         self._disconnect_error = None
 
-    def _emit(self, kind, **data):
+    def _emit(self, attempt, kind, **data):
         def deliver():
-            if not self._closed:
+            with self._lock:
+                current = not self._closed and attempt == self._attempt
+                cancelled = self._cancelled
+            if current and (not cancelled or kind == "state"):
                 self.emit(kind, data)
             return False
         self.dispatch(deliver)
@@ -48,13 +52,15 @@ class Login:
             if self._closed or self._active:
                 return False
             self._active = True
+            self._attempt += 1
+            attempt = self._attempt
             self._cancelled = False
             self._done.clear()
             self._notifications.clear()
             self._login_id = None
             self._disconnect_error = None
-        self._emit("state", active=True)
-        threading.Thread(target=self._run, name="errand-login", daemon=True).start()
+        self._emit(attempt, "state", active=True)
+        threading.Thread(target=self._run, args=(attempt,), name="errand-login", daemon=True).start()
         return True
 
     def _event(self, message):
@@ -69,7 +75,7 @@ class Login:
         self._disconnect_error = message
         self._done.set()
 
-    def _run(self):
+    def _run(self, attempt):
         server = None
         directory = None
         try:
@@ -93,7 +99,7 @@ class Login:
             if self._cancelled:
                 return
             if account.get("account") is not None or account.get("requiresOpenaiAuth") is not True:
-                self._emit("success")
+                self._emit(attempt, "success")
                 return
             result = server.request("account/login/start", {"type": "chatgpt"}).result(timeout=30)
             url = validate_login_url(result["authUrl"])
@@ -101,7 +107,7 @@ class Login:
                 self._login_id = result["loginId"]
                 if self._login_id in self._notifications:
                     self._done.set()
-            self._emit("browser", url=url)
+            self._emit(attempt, "browser", url=url)
             if not self._done.wait(300):
                 raise RpcError("ログインの待ち時間を過ぎました。もう一度お試しください。")
             if self._cancelled:
@@ -110,10 +116,10 @@ class Login:
             if not notification or not notification.get("success"):
                 raise RpcError((notification or {}).get("error") or self._disconnect_error
                                or "ログインできませんでした。もう一度お試しください。")
-            self._emit("success")
+            self._emit(attempt, "success")
         except Exception as error:
             if not self._cancelled:
-                self._emit("error", message=str(error))
+                self._emit(attempt, "error", message=str(error))
         finally:
             try:
                 if server:
@@ -123,12 +129,13 @@ class Login:
             except Exception as error:
                 logging.getLogger(__name__).exception("Codex login cleanup failed for %s", directory)
                 if not self._cancelled:
-                    self._emit("error", message=str(error))
+                    self._emit(attempt, "error", message=str(error))
             finally:
                 with self._lock:
                     self._server = None
                     self._active = False
-                self._emit("state", active=False, cancelled=self._cancelled)
+                    cancelled = self._cancelled
+                self._emit(attempt, "state", active=False, cancelled=cancelled)
 
     def cancel(self):
         with self._lock:

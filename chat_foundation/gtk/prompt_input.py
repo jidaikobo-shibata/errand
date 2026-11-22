@@ -23,6 +23,7 @@ class PromptInput:
         self.selection_idle = None
         self.preediting = False
         self.user_action = False
+        self.explicit_deletion_depth = 0
         buffer = view.get_buffer()
         self.insertion_guard = buffer.connect("insert-text", self.check_insertion)
         self.deletion_guard = buffer.connect("delete-range", self.check_deletion)
@@ -34,6 +35,9 @@ class PromptInput:
         view.connect("unmap", self.cancel)
         view.connect("unmap", self.clear_replaced_selection)
         view.connect("preedit-changed", self.preedit_changed)
+        for signal in ("delete-from-cursor", "backspace", "cut-clipboard"):
+            view.connect(signal, self.begin_explicit_deletion)
+            view.connect_after(signal, self.end_explicit_deletion)
         middle_click = Gtk.GestureClick(button=Gdk.BUTTON_MIDDLE)
         middle_click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         middle_click.connect("pressed", self.paste_primary)
@@ -161,10 +165,16 @@ class PromptInput:
         self.report_limit()
         return False
 
+    def begin_explicit_deletion(self, *_):
+        self.explicit_deletion_depth += 1
+
+    def end_explicit_deletion(self, *_):
+        self.explicit_deletion_depth -= 1
+
     def check_deletion(self, buffer, start, end):
         self.clear_replaced_selection()
         bounds = (start.get_offset(), end.get_offset())
-        if self.user_action and bounds == self.selection_offsets(buffer):
+        if self.user_action and not self.explicit_deletion_depth and bounds == self.selection_offsets(buffer):
             # GTK can delete the selection before its IME supplies replacement
             # text. Wait so that we can validate and apply both steps together.
             buffer.stop_emission_by_name("delete-range")

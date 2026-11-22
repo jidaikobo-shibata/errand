@@ -112,6 +112,22 @@ def run(_):
                 raise AssertionError('Standalone selection deletion did not apply')
             GLib.MainContext.default().iteration(False)
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'bc'
+        for delete in (
+                lambda: view.input.emit('delete-from-cursor', Gtk.DeleteType.CHARS, 1),
+                lambda: view.input.emit('backspace'),
+                lambda: view.input.emit('cut-clipboard')):
+            buffer.set_text('abc')
+            buffer.insert_at_cursor('d')
+            buffer.select_range(buffer.get_start_iter(), buffer.get_iter_at_offset(1))
+            delete()
+            assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'bcd'
+            buffer.undo()
+            assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'abcd'
+            buffer.select_range(buffer.get_start_iter(), buffer.get_iter_at_offset(1))
+            delete()
+            buffer.place_cursor(buffer.get_end_iter())
+            buffer.insert_at_cursor('X')
+            assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'bcdX'
         buffer.set_text(('a' * 99 + '\n') * 1_000)
         buffer.insert_at_cursor('b')
         assert buffer.get_char_count() == 100_000

@@ -1,5 +1,6 @@
 """User-triggered, verified Codex setup; no shell or global installation."""
 
+import errno
 import hashlib
 import json
 import os
@@ -149,14 +150,19 @@ def install_runtime(root, arch, cancel, progress, probe=None):
         check_cancelled(cancel)
         # Never overwrite an existing installation. Another window/process may
         # have finished the same installation while this download was running.
-        if target.exists():
-            existing = target / 'bin/codex'
-            probe(existing)
-            return str(existing)
-        (package / 'ERRAND_INSTALL.json').write_text(json.dumps(
-            {'version': MANIFEST['version'], 'architecture': arch, 'sha256': asset['sha256']}) + '\n')
-        package.rename(target)
-    return str(target / 'bin/codex')
+        if not target.exists():
+            (package / 'ERRAND_INSTALL.json').write_text(json.dumps(
+                {'version': MANIFEST['version'], 'architecture': arch, 'sha256': asset['sha256']}) + '\n')
+            try:
+                package.rename(target)
+            except OSError as error:
+                if error.errno not in (errno.EEXIST, errno.ENOTEMPTY) or not target.is_dir():
+                    raise
+            else:
+                return str(target / 'bin/codex')
+        existing = target / 'bin/codex'
+        probe(existing)
+        return str(existing)
 
 
 class RuntimeSetup:

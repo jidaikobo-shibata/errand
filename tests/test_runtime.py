@@ -1,3 +1,4 @@
+import errno
 import hashlib
 import io
 from concurrent.futures import CancelledError
@@ -105,6 +106,30 @@ class RuntimeTests(unittest.TestCase):
                 self.assertEqual(len(seen), 1)
                 self.assertTrue(Path(result).parent.parent.joinpath('ERRAND_INSTALL.json').exists())
                 self.assertFalse(list(root.glob('.prepare-*')))
+
+    def test_install_reuses_runtime_published_during_rename(self):
+        content = fixture_archive()
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.dict(MANIFEST['macos'], {'arm64': self.asset(content)}), \
+                patch('errand.runtime.open_download', return_value=Response(content)):
+            root = Path(temporary)
+            target = root / MANIFEST['version'] / 'arm64'
+            installed = target / 'bin/codex'
+            probes = []
+
+            def concurrent_rename(source, destination):
+                self.assertEqual(destination, target)
+                installed.parent.mkdir(parents=True)
+                installed.write_text('other installer')
+                raise OSError(errno.ENOTEMPTY, 'already installed')
+
+            with patch.object(Path, 'rename', concurrent_rename):
+                result = install_runtime(root, 'arm64', threading.Event(), lambda *_: None, probes.append)
+            self.assertEqual(result, str(installed))
+            self.assertEqual(probes[-1], installed)
+            self.assertEqual(len(probes), 2)
+            self.assertEqual(installed.read_text(), 'other installer')
+            self.assertFalse(list(root.glob('.prepare-*')))
 
     def test_failed_probe_does_not_publish_installation(self):
         content = fixture_archive()

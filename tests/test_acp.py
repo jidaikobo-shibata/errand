@@ -136,6 +136,7 @@ class ACPTests(unittest.TestCase):
 
     def test_interrupt_breaks_blocked_permission_reply_with_busy_pool(self):
         replying, notifying, release = (threading.Event() for _ in range(3))
+        stop_finished = threading.Event()
         prompt = Future()
         server = Mock()
         server.request.return_value = prompt
@@ -151,6 +152,7 @@ class ACPTests(unittest.TestCase):
             if not prompt.done():
                 prompt.set_exception(RuntimeError('transport closed'))
             release.set()
+            stop_finished.wait(3)
 
         server.close.side_effect = stop
         events = []
@@ -173,11 +175,17 @@ class ACPTests(unittest.TestCase):
                 self.assertTrue(notifying.wait(1))
                 self.assertTrue(release.wait(1))
                 receiving.result(timeout=1)
+                self.until(lambda: session._cancel_notice_turn is None)
+                self.assertTrue(session.busy, 'next turn must wait for the CLI to stop')
+                with self.assertRaisesRegex(RuntimeError, '実行中'):
+                    session.send('次の依頼')
+                stop_finished.set()
                 self.until(lambda: not session.busy)
                 self.until(lambda: any(kind == 'state' and data.get('status') == 'interrupted'
                                        for kind, data in events))
                 server.close.assert_called_once_with()
         finally:
+            stop_finished.set()
             stop()
             session.close()
 

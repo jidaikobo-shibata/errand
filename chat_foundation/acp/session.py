@@ -59,6 +59,7 @@ class Session:
         self._prompt_future = None
         self._interrupt_requested = False
         self._cancel_notice_turn = None
+        self._stopping_turn = None
         self._deferred_finish = None
         self._summary = None
 
@@ -271,7 +272,7 @@ class Session:
             if not self._current(generation):
                 return
             turn_id = self._item_id
-            if turn_id is not None and self._cancel_notice_turn == turn_id:
+            if self._interrupt_in_progress(turn_id):
                 self._deferred_finish = (generation, reason)
                 return
             server, request_ids = self._take_permissions()
@@ -279,7 +280,7 @@ class Session:
         with self._lock:
             if not self._current(generation) or self._item_id != turn_id:
                 return
-            if turn_id is not None and self._cancel_notice_turn == turn_id:
+            if self._interrupt_in_progress(turn_id):
                 self._deferred_finish = (generation, reason)
                 return
             cancelled = self._interrupt_requested or reason == 'cancelled'
@@ -430,6 +431,15 @@ class Session:
             self._emit('state', generation, busy=True, message='中断しています…')
             self._background_cleanup(lambda: self._interrupt(generation, turn_id))
 
+    def _interrupt_in_progress(self, turn_id):
+        return turn_id is not None and turn_id in (self._cancel_notice_turn, self._stopping_turn)
+
+    def _take_deferred_finish(self, turn_id):
+        if self._interrupt_in_progress(turn_id):
+            return None
+        completion, self._deferred_finish = self._deferred_finish, None
+        return completion
+
     def _interrupt(self, generation, turn_id):
         deadline = None
         try:
@@ -442,8 +452,7 @@ class Session:
                 session_id = self._session_id
                 # Until the cancel is written, a completed prompt must not make
                 # the session available for a new turn on this connection.
-                if future is not None:
-                    self._cancel_notice_turn = turn_id
+                self._cancel_notice_turn = turn_id
             if future is None:
                 self._dispose_connection(expected_turn=turn_id)
             else:
@@ -466,7 +475,7 @@ class Session:
             with self._lock:
                 if turn_id is not None and self._cancel_notice_turn == turn_id:
                     self._cancel_notice_turn = None
-                    completion, self._deferred_finish = self._deferred_finish, None
+                    completion = self._take_deferred_finish(turn_id)
                 else:
                     completion = None
             if completion is not None:
@@ -478,8 +487,18 @@ class Session:
                     or self._cancel_notice_turn != turn_id or not self._busy):
                 return
             server = self._detach_connection()
-        if server:
+            if not server:
+                return
+            # close() can fail the pending request before the CLI stops.
+            self._stopping_turn = turn_id
+        try:
             server.close()
+        finally:
+            with self._lock:
+                self._stopping_turn = None
+                completion = self._take_deferred_finish(turn_id)
+            if completion is not None:
+                self._finish(*completion)
 
     def _detach_connection(self):
         # Call while holding the state lock; closing the server may block.

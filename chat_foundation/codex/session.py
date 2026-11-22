@@ -207,6 +207,7 @@ class Session:
             if self._failed_servers:
                 raise RpcError(STOP_FAILED)
             self._submission_id += 1
+            self._items.clear()
             self._model, self._effort = model, effort
             self._busy = True
             self._interrupt_requested = False

@@ -285,6 +285,21 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(sum("実行中" in outcome for outcome in outcomes), 1)
         submit.assert_called_once()
 
+    def test_approval_does_not_show_previous_turn_item_details(self):
+        session = self.session
+        server = Mock()
+        session._server, session._thread_id = server, "thread"
+        session._event(0, {"method": "item/completed", "params": {
+            "item": {"id": "shared", "type": "commandExecution", "command": "previous command"}}})
+
+        with patch.object(session._pool, "submit"):
+            session.send("next")
+        session._request(0, {"id": "approval", "method": "item/commandExecution/requestApproval",
+                             "params": {"threadId": "thread", "itemId": "shared", "command": "new command"}})
+        approval = next(data["params"] for kind, data in self.events if kind == "request")
+        self.assertEqual(approval["command"], "new command")
+        self.assertEqual(approval["item"], {})
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

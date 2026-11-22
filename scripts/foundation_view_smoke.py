@@ -78,21 +78,17 @@ def run(_):
         buffer.insert_at_cursor('日本語')
         buffer.end_user_action()
         buffer.place_cursor(buffer.get_start_iter())
-        deadline = time.monotonic() + 3
-        while buffer.get_char_count() != 4_096:
-            if time.monotonic() > deadline:
-                raise AssertionError('Rejected replacement was not restored after moving the cursor')
-            GLib.MainContext.default().iteration(False)
+        buffer.insert_at_cursor('X')
+        assert buffer.get_char_count() == 4_096
+        assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'a' * 4_095 + 'b'
         assert buffer.get_iter_at_mark(buffer.get_insert()).get_offset() == 0
-        with buffer.handler_block(view.prompt_input.redo_guard):
-            view.input.activate_action('text.redo', None)
+        assert not buffer.get_can_redo()
         assert buffer.get_char_count() == 4_096
         buffer.undo()
         assert buffer.get_char_count() == 4_095
         assert view.input.activate_action('text.redo', None)
         assert buffer.get_char_count() == 4_096
-        with buffer.handler_block(view.prompt_input.redo_guard):
-            view.input.activate_action('text.redo', None)
+        assert not buffer.get_can_redo()
         assert buffer.get_char_count() == 4_096
         buffer.redo()
         assert buffer.get_char_count() == 4_096
@@ -103,6 +99,19 @@ def run(_):
         buffer.set_text('a' * 4_096 + '\nb')
         buffer.delete(buffer.get_iter_at_offset(4_096), buffer.get_iter_at_offset(4_097))
         assert buffer.get_line_count() == 2
+        buffer.select_range(buffer.get_iter_at_offset(4_097), buffer.get_iter_at_offset(4_096))
+        buffer.delete_selection(True, True)
+        buffer.insert_at_cursor('\nZ')
+        assert buffer.get_text(buffer.get_iter_at_offset(4_094), buffer.get_end_iter(), True) == 'aa\nZb'
+        buffer.set_text('abc')
+        buffer.select_range(buffer.get_start_iter(), buffer.get_iter_at_offset(1))
+        buffer.delete_selection(True, True)
+        deadline = time.monotonic() + 3
+        while buffer.get_char_count() != 2:
+            if time.monotonic() > deadline:
+                raise AssertionError('Standalone selection deletion did not apply')
+            GLib.MainContext.default().iteration(False)
+        assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'bc'
         buffer.set_text(('a' * 99 + '\n') * 1_000)
         buffer.insert_at_cursor('b')
         assert buffer.get_char_count() == 100_000

@@ -22,17 +22,13 @@ class PromptInput:
         self.replaced_selection = None
         self.selection_idle = None
         self.preediting = False
-        self.rejected_redo = None
-        self.pending_restore = None
-        self.restore_idle = None
+        self.user_action = False
         buffer = view.get_buffer()
         self.insertion_guard = buffer.connect("insert-text", self.check_insertion)
         self.deletion_guard = buffer.connect("delete-range", self.check_deletion)
-        buffer.connect("changed", self.invalidate)
-        self.redo_guard = buffer.connect("redo", self.check_redo)
-        buffer.connect_after("notify::can-redo", self.redo_changed)
-        buffer.connect_after("changed", self.sync_redo_action)
-        view.connect_after("notify::editable", lambda *_: self.sync_redo_action(buffer))
+        buffer.connect("changed", self.buffer_changed)
+        buffer.connect("begin-user-action", self.begin_user_action)
+        buffer.connect("end-user-action", self.end_user_action)
         buffer.connect("mark-set", self.mark_changed)
         view.connect("paste-clipboard", self.paste)
         view.connect("unmap", self.cancel)
@@ -100,108 +96,94 @@ class PromptInput:
             self.selection_idle = None
         self.replaced_selection = None
 
+    def begin_user_action(self, _buffer):
+        self.user_action = True
+
+    def end_user_action(self, _buffer):
+        self.user_action = False
+
+    def buffer_changed(self, *_):
+        self.clear_replaced_selection()
+        self.invalidate()
+
     def expire_selection(self):
         self.selection_idle = None
-        if not self.preediting:
+        if not self.preediting and self.replaced_selection is not None:
+            left, right = self.replaced_selection
             self.clear_replaced_selection()
+            buffer = self.view.get_buffer()
+            start, end = buffer.get_iter_at_offset(left), buffer.get_iter_at_offset(right)
+            if self.deletion_fits(buffer, start, end):
+                buffer.begin_user_action()
+                try:
+                    with buffer.handler_block(self.deletion_guard):
+                        buffer.delete(start, end)
+                finally:
+                    buffer.end_user_action()
         return GLib.SOURCE_REMOVE
 
     def preedit_changed(self, _view, text):
+        was_preediting = self.preediting
         self.preediting = bool(text)
-        if self.replaced_selection is not None and self.selection_idle is None:
-            self.selection_idle = GLib.idle_add(self.expire_selection)
+        if was_preediting and not self.preediting and self.replaced_selection is not None:
+            # A cancelled composition must leave the original selection intact.
+            if self.selection_idle is not None:
+                GLib.source_remove(self.selection_idle)
+            self.selection_idle = GLib.idle_add(self.clear_replaced_selection)
 
     def check_insertion(self, buffer, location, text, length):
-        # GTK may delete the old selection before committing replacement text.
-        replacement = self.replaced_selection
-        self.clear_replaced_selection()
         current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
         offset = location.get_offset()
-        if self.fits(current[:offset] + text + current[offset:]):
-            return
-        buffer.stop_emission_by_name("insert-text")
+        replacement = self.replaced_selection
+        self.clear_replaced_selection()
         if replacement is not None:
-            expected, removed, left, cursor_at_left = replacement
-            if current == expected and offset == left:
-                self.pending_restore = replacement
-                if self.restore_idle is None:
-                    self.restore_idle = GLib.idle_add(self.restore_when_idle, buffer, priority=GLib.PRIORITY_HIGH_IDLE)
+            left, right = replacement
+            if offset in (left, right) and self.selection_offsets(buffer) == replacement:
+                buffer.stop_emission_by_name("insert-text")
+                if self.fits(current[:left] + text + current[right:]):
+                    self.replace_range(buffer, left, right, text)
+                return
+        if not self.fits(current[:offset] + text + current[offset:]):
+            buffer.stop_emission_by_name("insert-text")
 
-    def restore_when_idle(self, buffer):
-        self.restore_idle = None
-        replacement, self.pending_restore = self.pending_restore, None
-        if replacement is not None:
-            self.restore_rejected_selection(buffer, replacement)
-        return GLib.SOURCE_REMOVE
+    @staticmethod
+    def selection_offsets(buffer):
+        return tuple(it.get_offset() for it in buffer.get_selection_bounds())
 
-    def restore_rejected_selection(self, buffer, replacement):
-        expected, removed, left, cursor_at_left = replacement
+    def deletion_fits(self, buffer, start, end):
+        if start.get_line() == end.get_line():
+            return True
         current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-        if current != expected:
-            return
-        cursor, bound = (buffer.get_iter_at_mark(mark).get_offset()
-                         for mark in (buffer.get_insert(), buffer.get_selection_bound()))
-        original = expected[:left] + removed + expected[left:]
-        # Undo GTK's deletion after it has closed the input action. This keeps
-        # the restoration out of the undo stack.
-        with buffer.handler_block(self.insertion_guard), buffer.handler_block(self.deletion_guard):
-            if buffer.get_can_undo():
-                buffer.undo()
-                current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-                if current == original:
-                    self.rejected_redo = original
-                else:
-                    # A coalesced undo may include earlier edits.
-                    with buffer.handler_block(self.redo_guard):
-                        buffer.redo()
-                    buffer.insert(buffer.get_iter_at_offset(left), removed)
-            else:
-                buffer.insert(buffer.get_iter_at_offset(left), removed)
-        if cursor == bound == left:
-            cursor, bound = (left, left + len(removed)) if cursor_at_left else (left + len(removed), left)
-        else:
-            cursor += len(removed) if cursor > left else 0
-            bound += len(removed) if bound > left else 0
-        buffer.select_range(buffer.get_iter_at_offset(cursor), buffer.get_iter_at_offset(bound))
-        self.sync_redo_action(buffer)
-
-    def redo_is_rejected(self, buffer):
-        return (self.rejected_redo is not None
-                and buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == self.rejected_redo)
-
-    def check_redo(self, buffer):
-        if self.redo_is_rejected(buffer):
-            buffer.stop_emission_by_name("redo")
-
-    def sync_redo_action(self, buffer):
-        enabled = self.view.get_editable() and buffer.get_can_redo() and not self.redo_is_rejected(buffer)
-        self.view.action_set_enabled("text.redo", enabled)
-
-    def redo_changed(self, buffer, _property):
-        if not buffer.get_can_redo():
-            self.rejected_redo = None
-        self.sync_redo_action(buffer)
+        result = current[:start.get_offset()] + current[end.get_offset():]
+        if max(map(len, prompt_lines(result))) <= max(max(map(len, prompt_lines(current))),
+                                                     MAX_PROMPT_LINE_CHARACTERS):
+            return True
+        self.report_limit()
+        return False
 
     def check_deletion(self, buffer, start, end):
         self.clear_replaced_selection()
-        left, right = start.get_offset(), end.get_offset()
-        selection = buffer.get_selection_bounds()
-        replaces_selection = selection and tuple(it.get_offset() for it in selection) == (left, right)
-        joins_lines = start.get_line() != end.get_line()
-        if not joins_lines and not replaces_selection:
-            return
-        current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-        result = current[:left] + current[right:]
-        if joins_lines:
-            original_max = max(map(len, prompt_lines(current)))
-            if max(map(len, prompt_lines(result))) > max(original_max, MAX_PROMPT_LINE_CHARACTERS):
-                self.report_limit()
-                buffer.stop_emission_by_name("delete-range")
-                return
-        if replaces_selection:
-            cursor_at_left = buffer.get_iter_at_mark(buffer.get_insert()).get_offset() == left
-            self.replaced_selection = (result, current[left:right], left, cursor_at_left)
-            self.selection_idle = GLib.idle_add(self.expire_selection)
+        bounds = (start.get_offset(), end.get_offset())
+        if self.user_action and bounds == self.selection_offsets(buffer):
+            # GTK can delete the selection before its IME supplies replacement
+            # text. Wait so that we can validate and apply both steps together.
+            buffer.stop_emission_by_name("delete-range")
+            self.replaced_selection = bounds
+            self.selection_idle = GLib.idle_add(self.expire_selection, priority=GLib.PRIORITY_HIGH_IDLE)
+        elif not self.deletion_fits(buffer, start, end):
+            buffer.stop_emission_by_name("delete-range")
+
+    def replace_range(self, buffer, start, end, text):
+        buffer.begin_user_action()
+        try:
+            with buffer.handler_block(self.deletion_guard):
+                buffer.delete(buffer.get_iter_at_offset(start), buffer.get_iter_at_offset(end))
+            location = buffer.get_iter_at_offset(start)
+            with buffer.handler_block(self.insertion_guard):
+                buffer.insert(location, text)
+            buffer.place_cursor(location)
+        finally:
+            buffer.end_user_action()
 
     def paste(self, view):
         # Check before deleting the selection, so a rejected paste keeps the draft.
@@ -399,12 +381,5 @@ class PromptInput:
                 start, end = left, right
         if not self.fits(current[:start] + text + current[end:]):
             return False
-        buffer.begin_user_action()
-        try:
-            buffer.select_range(buffer.get_iter_at_offset(start), buffer.get_iter_at_offset(end))
-            with buffer.handler_block(self.deletion_guard):
-                buffer.delete_selection(True, True)
-            buffer.insert_at_cursor(text)
-        finally:
-            buffer.end_user_action()
+        self.replace_range(buffer, start, end, text)
         return True

@@ -7,6 +7,19 @@ def schema(**properties):
 
 
 class ElicitationTests(unittest.TestCase):
+    def test_invalid_required_list_cannot_be_treated_as_empty_confirmation(self):
+        for required in (None, False, '', {}):
+            with self.subTest(required=required):
+                form = {'type': 'object', 'properties': {}, 'required': required}
+                with self.assertRaises(UnsupportedForm):
+                    content(form, {})
+                self.assertIsNone(confirmation_key({'serverName': 'test', 'message': 'Continue?',
+                                                    'requestedSchema': form}))
+
+    def test_large_integer_bounds_do_not_break_form_validation(self):
+        form = {'type': 'object', 'properties': {'count': {'type': 'integer', 'maximum': 10**400}}}
+        self.assertEqual(content(form, {'count': '2'}), {'count': 2})
+
     def test_confirmation_identity_includes_server_message_schema_and_metadata(self):
         request = {'mode': 'form', 'serverName': 'browser', 'message': 'Allow browser_click?',
                    'requestedSchema': schema(), '_meta': {'tool': 'browser_click'}}

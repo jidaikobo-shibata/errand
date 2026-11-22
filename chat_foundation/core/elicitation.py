@@ -71,7 +71,7 @@ def fields(schema):
             or set(schema) - {'type', 'properties', 'required', '$schema', 'additionalProperties', 'title', 'description'}):
         raise UnsupportedForm('このフォーム形式にはまだ対応していません。')
     properties = schema.get('properties', {})
-    required = schema.get('required') or []
+    required = schema.get('required', [])
     if (not isinstance(properties, dict) or len(properties) > 50 or not isinstance(required, list)
             or not all(isinstance(key, str) and key in properties for key in required)):
         raise UnsupportedForm('フォームの項目数や必須項目の指定に対応していません。')
@@ -100,7 +100,7 @@ def fields(schema):
         for bound in ('minimum', 'maximum', 'minLength', 'maxLength', 'minItems', 'maxItems'):
             value = spec.get(bound)
             if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))
-                    or not math.isfinite(value) or (bound not in ('minimum', 'maximum')
+                    or (isinstance(value, float) and not math.isfinite(value)) or (bound not in ('minimum', 'maximum')
                     and (not isinstance(value, int) or value < 0))):
                 raise UnsupportedForm('入力範囲の指定が正しくありません。')
     return properties, set(required)

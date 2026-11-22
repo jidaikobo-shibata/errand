@@ -80,6 +80,8 @@ class BookmarkMenu(Gtk.MenuButton):
     def choose(self, item):
         self.menu.popdown()
         target = self.view
+        if not target.prompt_input.ready_for('定番のお願いを選択'):
+            return
         if not target.prompt_fits(item['text']):
             return
         if self.prompt() or target.session.busy:

@@ -13,6 +13,18 @@ def check():
     try:
         view = app.window.current
         menu = view.bookmark_button
+        view.prompt_input.read_text(Mock())
+        request = view.prompt_input.pending
+        menu.choose({'text': '定番の依頼'})
+        assert view.prompt_input.pending is request and not request.is_cancelled()
+        assert app.window.tabs.get_n_pages() == 1 and not menu.prompt()
+        assert '入力欄に反映' in view.status.get_text()
+        view.prompt_input.cancel()
+        view.input.emit('preedit-changed', '変換中')
+        menu.choose({'text': '定番の依頼'})
+        assert app.window.tabs.get_n_pages() == 1 and not menu.prompt()
+        assert '変換を確定' in view.status.get_text()
+        view.input.emit('preedit-changed', '')
         menu.popup()
         save_current = menu.save_current_button
         assert menu.menu.get_visible() and not save_current.get_sensitive()

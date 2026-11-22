@@ -597,13 +597,16 @@ class Conversation(Gtk.Box):
                 raise RuntimeError("モデルを取得して選択してから送信してください。")
             draft, revision = text, self._draft_revision
             attachments = dict(self.attachments)
-            if self.attachments and getattr(self.session, 'supports_files', True) is False:
+            if attachments and getattr(self.session, 'supports_files', True) is False:
                 raise ValueError('このAI接続ではファイルを扱えません。')
+            for path in attachments:
+                if not Path(path).is_file():
+                    raise ValueError(f'添付ファイル「{Path(path).name}」が見つかりません。添付を外すか、追加し直してください。')
             extra = {}
-            if self.attachments and getattr(self.session, 'supports_file_references', False) is True:
-                extra['files'] = list(self.attachments)
-            elif self.attachments:
-                text += "\n\n対象ファイル（ローカルの絶対パス、JSON配列）:\n" + json.dumps(list(self.attachments), ensure_ascii=False)
+            if attachments and getattr(self.session, 'supports_file_references', False) is True:
+                extra['files'] = list(attachments)
+            elif attachments:
+                text += "\n\n対象ファイル（ローカルの絶対パス、JSON配列）:\n" + json.dumps(list(attachments), ensure_ascii=False)
             self.session.send(text,
                               model=entry["model"] if entry else None, effort=self.selected_effort(), **extra)
             self.pending_submission = (draft, attachments, text.strip(), revision)

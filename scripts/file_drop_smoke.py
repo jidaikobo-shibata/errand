@@ -3,6 +3,7 @@
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from errand.ui import Application, Gdk, Gio, GLib, Gtk
@@ -95,10 +96,26 @@ def run(_):
                 before = list(view.attachments)
                 assert not view.file_drop.emit('drop', deserialize([normal[0], uri]), 0., 0.)
                 assert list(view.attachments) == before  # No partial acceptance.
+            view.clear_attachments()
+            assert view.file_drop.emit('drop', deserialize([normal[0]]), 0., 0.)
+            moved = files[0].with_name('moved.txt')
+            files[0].rename(moved)
+            buffer = view.input.get_buffer()
+            buffer.set_text('添付ファイルを確認してください')
+            with patch.object(view, 'selected_model', return_value={'model': 'fake-fast'}), \
+                    patch.object(view.session, 'send') as send:
+                view.send(None)
+                send.assert_not_called()
+                assert files[0].name in view.status.get_text()
+                assert list(view.attachments) == [str(files[0])]
+                assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False) == '添付ファイルを確認してください'
+                moved.rename(files[0])
+                view.send(None)
+                send.assert_called_once()
             assert view.session.thread_id is None  # A drop never submits a prompt.
             view.clear_attachments()
             assert not view.attachments and not view.attachment_scroll.get_visible()
-            print('PASS: native file URI conversion, Japanese/space/symbol names, duplicates and invalid drops', flush=True)
+            print('PASS: native file URI conversion, Japanese/space/symbol names, duplicates, invalid drops and moved attachments', flush=True)
     except Exception as error:
         import traceback
         traceback.print_exc()

@@ -47,6 +47,24 @@ class BookmarkTests(unittest.TestCase):
             loaded.delete(key)
             self.assertEqual(Bookmarks(path).items, [])
 
+    def test_legacy_multiline_name_can_be_loaded_and_repaired(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'bookmarks.json'
+            legacy = [{'id': 'one', 'name': '確認\u2028作業', 'text': '依頼'}]
+            path.write_text(json.dumps(legacy), encoding='utf-8')
+            store = Bookmarks(path)
+            self.assertIsNone(store.error)
+            self.assertEqual(store.items, legacy)
+            for invalid in ('確認\n作業', '確認\u2028作業', '確認\u2029'):
+                original = path.read_bytes()
+                with self.assertRaisesRegex(ValueError, '改行なし'):
+                    store.save(invalid, '依頼', 'one')
+                self.assertEqual(path.read_bytes(), original)
+            store.save('別の依頼', '依頼')
+            self.assertEqual(Bookmarks(path).items[0], legacy[0])
+            store.save('確認作業', '依頼', 'one')
+            self.assertEqual(Bookmarks(path).items[0]['name'], '確認作業')
+
     def test_corrupt_data_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'bookmarks.json'

@@ -9,6 +9,12 @@ from chat_foundation.core.prompt_limits import PROMPT_LIMIT_MESSAGE, fits_prompt
 
 
 MAX_BOOKMARK_NAME_CHARACTERS = 100
+BOOKMARK_NAME_LIMIT_MESSAGE = '名前は改行なしで100文字まで入力できます。'
+
+
+def bookmark_name_fits(value):
+    # A suffix makes splitlines count a trailing separator as a new line.
+    return len(value) <= MAX_BOOKMARK_NAME_CHARACTERS and len((value + ' ').splitlines()) == 1
 
 
 def valid_text(value):
@@ -75,6 +81,8 @@ class Bookmarks:
         self.items = checked
 
     def save(self, name, text, key=None):
+        if isinstance(name, str) and not bookmark_name_fits(name):
+            raise ValueError(BOOKMARK_NAME_LIMIT_MESSAGE)
         if isinstance(text, str) and not fits_prompt(text):
             raise ValueError(PROMPT_LIMIT_MESSAGE)
         key = key or str(uuid4())

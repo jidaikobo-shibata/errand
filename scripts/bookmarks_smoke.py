@@ -76,6 +76,7 @@ def check():
         name_buffer = name.get_buffer()
         name_buffer.select_range(name_buffer.get_start_iter(), name_buffer.get_end_iter())
         name_input = name_buffer._prompt_input()
+        assert not name_input.insert_pasted_prompt('確認\u2028作業', name_input.revision)
         assert not name_input.insert_pasted_prompt('あ' * 101, name_input.revision)
         assert name_buffer.get_has_selection()
         assert name_buffer.get_text(name_buffer.get_start_iter(), name_buffer.get_end_iter(), True) == '翻訳'

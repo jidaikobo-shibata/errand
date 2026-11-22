@@ -1,9 +1,9 @@
 """Accessible bookmark menu and local prompt editors, without auto-submission."""
 from gi.repository import Adw, GLib, Gtk, Pango
 
-from chat_foundation.core.prompt_limits import PROMPT_LIMIT_MESSAGE, fits_prompt, prompt_lines
+from chat_foundation.core.prompt_limits import PROMPT_LIMIT_MESSAGE, fits_prompt
 from chat_foundation.gtk.prompt_input import PromptInput, PromptTextView
-from .bookmarks import MAX_BOOKMARK_NAME_CHARACTERS
+from .bookmarks import BOOKMARK_NAME_LIMIT_MESSAGE, MAX_BOOKMARK_NAME_CHARACTERS, bookmark_name_fits
 
 
 class BookmarkMenu(Gtk.MenuButton):
@@ -116,9 +116,8 @@ class BookmarkMenu(Gtk.MenuButton):
         body.append(error)
         prompt_input = PromptInput(editor, lambda: error.set_text(PROMPT_LIMIT_MESSAGE), error.set_text)
         name_input = PromptInput(
-            name, lambda: error.set_text('名前は改行なしで100文字まで入力できます。'), error.set_text,
-            accepts_text=lambda value: len(value) <= MAX_BOOKMARK_NAME_CHARACTERS
-            and len(prompt_lines(value)) == 1,
+            name, lambda: error.set_text(BOOKMARK_NAME_LIMIT_MESSAGE), error.set_text,
+            accepts_text=bookmark_name_fits,
             max_read_bytes=4 * MAX_BOOKMARK_NAME_CHARACTERS)
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         cancel = Gtk.Button(label='キャンセル')

@@ -262,6 +262,21 @@ def run(_):
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'b' + original[:-1]
         buffer.undo()
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == original
+        # A different local field may be unable to delete its selected text.
+        origin = Gtk.TextBuffer()
+        origin.set_text('a' * 4_096 + '\nb')
+        origin.select_range(origin.get_iter_at_offset(4_096), origin.get_iter_at_offset(4_097))
+        local.reset_mock()
+        local.get_drag.return_value.get_content.return_value = origin.get_selection_content()
+        local.read_value_finish.return_value = origin
+        buffer.set_text('宛先')
+        with patch.object(view.prompt_input, 'offset_at', return_value=0):
+            assert view.prompt_input.drop_text(None, local, x, y)
+        local.read_value_async.call_args.args[-1](local, None)
+        local.read_async.assert_not_called()
+        local.finish.assert_called_once_with(Gdk.DragAction(0))
+        assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == '宛先'
+        assert origin.get_line_count() == 2 and origin.get_has_selection()
         view.event('user', {'text': '依頼'})
         view.event('assistant', {'item_id': 'answer', 'text': '回答'})
         assert '依頼' in view.conversation_text()

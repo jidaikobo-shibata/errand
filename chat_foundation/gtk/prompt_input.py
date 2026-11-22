@@ -283,6 +283,7 @@ class PromptInput:
         self.pending_drop = drop
         revision = self.revision
         data = bytearray()
+        move_origin = None
         self.timeout = GLib.timeout_add(PASTE_TIMEOUT_MS, self.timed_out)
 
         def is_current():
@@ -291,6 +292,13 @@ class PromptInput:
         def read_failed():
             if is_current():
                 self.report_error(f"{self.source_name()}の内容を読み取れませんでした。")
+
+        def origin_allows_move(origin, text=None):
+            selection = origin.get_selection_bounds()
+            if not selection or (text is not None and origin.get_text(*selection, True) != text):
+                read_failed()
+                return False
+            return self.deletion_fits(origin, *selection)
 
         def read_next(stream):
             remaining = MAX_PASTE_BYTES + 1 - len(data)
@@ -309,7 +317,7 @@ class PromptInput:
                     text = data.decode('utf-8')
                     if '\x00' in text:
                         read_failed()
-                    else:
+                    elif move_origin is None or origin_allows_move(move_origin, text):
                         completed_drop = self.finish(cancel)
                         inserted = self.insert_pasted_prompt(
                             text, revision, offset, replace_selection=completed_drop is None)
@@ -336,6 +344,7 @@ class PromptInput:
                     failed_drop.finish(Gdk.DragAction(0))
 
         def local_buffer_ready(source, result):
+            nonlocal move_origin
             try:
                 origin = source.read_value_finish(result)
                 if isinstance(origin, GObject.Value):
@@ -351,6 +360,13 @@ class PromptInput:
                 drop.finish(Gdk.DragAction(0))
                 if revision == self.revision:
                     self.move_selection(offset)
+            elif isinstance(origin, Gtk.TextBuffer):
+                if not origin_allows_move(origin):
+                    self.finish(cancel)
+                    drop.finish(Gdk.DragAction(0))
+                    return
+                move_origin = origin
+                read_stream()
             else:
                 read_stream()
 

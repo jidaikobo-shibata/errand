@@ -145,6 +145,21 @@ class SessionTests(unittest.TestCase):
         update("new", "second")
         self.assertEqual([data["text"] for kind, data in self.events if kind == "delta"], ["first", "second"])
 
+    def test_start_response_without_turn_id_preserves_unsubmitted_state(self):
+        session = self.session
+        server = Mock()
+        session._server, session._thread_id = server, "thread"
+        response = Future()
+        response.set_result({"turn": {"status": "inProgress"}})
+        server.request.return_value = response
+
+        session.send("unsent")
+        self.finished()
+        self.assertFalse(session.busy)
+        self.assertFalse(any(kind == "submitted" for kind, _ in self.events))
+        self.assertTrue(any(kind == "error" and "依頼ID" in data["message"] for kind, data in self.events))
+        server.close.assert_called_once_with()
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

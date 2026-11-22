@@ -293,12 +293,15 @@ class Session:
             with self._lock:
                 if not self._current(generation) or submission_id != self._submission_id:
                     return
-                turn = result.get("turn", {})
+                turn = result.get("turn")
+                turn_id = turn.get("id") if isinstance(turn, dict) else None
+                if not isinstance(turn_id, str) or not turn_id:
+                    raise RpcError("Codexの送信応答に有効な依頼IDがありません。")
                 self._starting_turn = False
-                completion = self._early_completions.get(turn.get("id"))
+                completion = self._early_completions.get(turn_id)
                 self._early_completions.clear()
                 early_requests, self._early_requests = self._early_requests, []
-                self._turn_id = turn.get("id")
+                self._turn_id = turn_id
                 self._emit("submitted", text=text)
                 updates, self._early_updates = self._early_updates, []
                 for update in updates:

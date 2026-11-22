@@ -94,6 +94,39 @@ class SessionTests(unittest.TestCase):
         catalogue.close.assert_called_once_with()
         self.assertTrue(scratch.is_dir())
 
+    def test_blocked_interrupt_write_does_not_prevent_tab_close(self):
+        session = self.session
+        entered, release, closed = threading.Event(), threading.Event(), threading.Event()
+        server = Mock()
+        server.close.side_effect = release.set
+
+        def blocked_write(method, params):
+            entered.set()
+            if not release.wait(5):
+                raise AssertionError("interrupt write was not released")
+            raise OSError("pipe closed")
+
+        server.request.side_effect = blocked_write
+        session._server = server
+        session._thread_id, session._turn_id = "thread", "turn"
+        session._busy = True
+
+        def close():
+            session.close()
+            closed.set()
+
+        closer = threading.Thread(target=close)
+        try:
+            session.interrupt()
+            self.assertTrue(entered.wait(1))
+            closer.start()
+            self.assertTrue(closed.wait(1))
+            server.close.assert_called_once_with()
+        finally:
+            release.set()
+            if closer.ident is not None:
+                closer.join(timeout=2)
+
     def test_delayed_interrupt_does_not_cancel_the_next_submission(self):
         entered, release, done = threading.Event(), threading.Event(), threading.Event()
         original = self.session._interrupt

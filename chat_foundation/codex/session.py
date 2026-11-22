@@ -421,10 +421,9 @@ class Session:
                         or not self._busy or not self._interrupt_requested
                         or not self._server or not self._turn_id):
                     return
-                future = self._server.request("turn/interrupt", {
-                    "threadId": self._thread_id, "turnId": self._turn_id,
-                })
-            future.result(timeout=10)
+                server, thread_id, turn_id = self._server, self._thread_id, self._turn_id
+            # A blocked pipe write must not keep tab close from stopping the CLI.
+            server.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}).result(timeout=10)
         except Exception as error:
             if self._current(generation) and submission_id == self._submission_id:
                 self._emit("error", message=f"中断に失敗しました: {error}")

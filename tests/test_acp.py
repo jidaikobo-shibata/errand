@@ -134,6 +134,53 @@ class ACPTests(unittest.TestCase):
                     release.set()
                     session.close()
 
+    def test_interrupt_breaks_blocked_permission_reply_with_busy_pool(self):
+        replying, notifying, release = (threading.Event() for _ in range(3))
+        prompt = Future()
+        server = Mock()
+        server.request.return_value = prompt
+
+        def block(started):
+            started.set()
+            release.wait(3)
+
+        server.respond.side_effect = lambda *_: block(replying)
+        server.notify.side_effect = lambda *_: block(notifying)
+
+        def stop():
+            if not prompt.done():
+                prompt.set_exception(RuntimeError('transport closed'))
+            release.set()
+
+        server.close.side_effect = stop
+        events = []
+        session = Session(lambda kind, data: events.append((kind, data)),
+                          dispatch=lambda fn: fn(), launch=Mock(), instructions='work',
+                          summary_instructions='summary')
+        session._server = server
+        session._session_id = 'test-session'
+        session._item_id = 'test-turn'
+        session._busy = True
+        session._requests[1] = [{'optionId': 'yes'}]
+        try:
+            with patch.object(session, '_connect', return_value=server), \
+                    patch('chat_foundation.acp.session.INTERRUPT_TIMEOUT_SECONDS', 0.1):
+                receiving = session._pool.submit(session._send, session._generation, 'test', None, [])
+                self.until(lambda: session._prompt_future is prompt)
+                self.assertTrue(session.answer(1, {'option_id': 'yes'}))
+                self.assertTrue(replying.wait(1))
+                session.interrupt()
+                self.assertTrue(notifying.wait(1))
+                self.assertTrue(release.wait(1))
+                receiving.result(timeout=1)
+                self.until(lambda: not session.busy)
+                self.until(lambda: any(kind == 'state' and data.get('status') == 'interrupted'
+                                       for kind, data in events))
+                server.close.assert_called_once_with()
+        finally:
+            stop()
+            session.close()
+
     def test_async_close_completes_before_interpreter_exits(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

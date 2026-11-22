@@ -9,6 +9,9 @@ import uuid
 from ..core.process_rpc import JsonRpcProcess, RpcError
 
 
+INTERRUPT_TIMEOUT_SECONDS = 5
+
+
 class Session:
     startup_message = 'お願いを入力してください。'
     supports_files = True
@@ -425,9 +428,10 @@ class Session:
             turn_id = self._item_id
             self._emit('requests_clear', generation)
             self._emit('state', generation, busy=True, message='中断しています…')
-            self._pool.submit(self._interrupt, generation, turn_id)
+            self._background_cleanup(lambda: self._interrupt(generation, turn_id))
 
     def _interrupt(self, generation, turn_id):
+        deadline = None
         try:
             with self._lock:
                 if (not self._current(generation) or self._item_id != turn_id
@@ -443,14 +447,22 @@ class Session:
             if future is None:
                 self._dispose_connection(expected_turn=turn_id)
             else:
+                # A separate deadline can close the transport even if the
+                # cancellation writer is waiting for another pipe write.
+                deadline = threading.Timer(INTERRUPT_TIMEOUT_SECONDS, self._interrupt_deadline,
+                                           args=(generation, turn_id))
+                deadline.daemon = False
+                deadline.start()
                 self._cancel_permissions(server, request_ids)
                 if server and session_id and not future.done():
                     server.notify('session/cancel', {'sessionId': session_id})
-                future.result(timeout=5)
+                future.result(timeout=INTERRUPT_TIMEOUT_SECONDS)
         except Exception:
             if self._current(generation):
                 self._dispose_connection(expected_turn=turn_id)
         finally:
+            if deadline is not None:
+                deadline.cancel()
             with self._lock:
                 if turn_id is not None and self._cancel_notice_turn == turn_id:
                     self._cancel_notice_turn = None
@@ -460,13 +472,27 @@ class Session:
             if completion is not None:
                 self._finish(*completion)
 
+    def _interrupt_deadline(self, generation, turn_id):
+        with self._lock:
+            if (not self._current(generation) or self._item_id != turn_id
+                    or self._cancel_notice_turn != turn_id or not self._busy):
+                return
+            server = self._detach_connection()
+        if server:
+            server.close()
+
+    def _detach_connection(self):
+        # Call while holding the state lock; closing the server may block.
+        server, self._server = self._server, None
+        self._session_id = None
+        self._requests.clear()
+        return server
+
     def _dispose_connection(self, expected_turn=None):
         with self._lock:
             if expected_turn is not None and self._item_id != expected_turn:
                 return
-            server, self._server = self._server, None
-            self._session_id = None
-            self._requests.clear()
+            server = self._detach_connection()
         if server:
             server.close()
 

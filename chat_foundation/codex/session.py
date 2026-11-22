@@ -49,6 +49,7 @@ class Session:
         self._starting_turn = False
         self._early_completions = {}
         self._early_requests = []
+        self._early_updates = []
         self._submission_id = 0
         self._busy = False
         self._interrupt_requested = False
@@ -297,11 +298,14 @@ class Session:
                 completion = self._early_completions.get(turn.get("id"))
                 self._early_completions.clear()
                 early_requests, self._early_requests = self._early_requests, []
+                self._turn_id = turn.get("id")
                 self._emit("submitted", text=text)
+                updates, self._early_updates = self._early_updates, []
+                for update in updates:
+                    self._event(generation, update)
                 if completion is not None or turn.get("status") in {"completed", "failed", "interrupted"}:
                     self._finish_turn(completion if completion is not None else turn)
                 elif self._busy:
-                    self._turn_id = turn["id"]
                     self._emit("state", busy=True, message="実行中…")
                 interrupt = self._busy and self._interrupt_requested
             for request in early_requests:
@@ -319,6 +323,7 @@ class Session:
                 self._starting_turn = False
                 self._early_completions.clear()
                 self._early_requests.clear()
+                self._early_updates.clear()
                 self._requests.clear()
                 self._items.clear()
                 self._mcp_confirmations.clear()
@@ -340,6 +345,15 @@ class Session:
             method, params = message.get("method"), message.get("params", {})
             if params.get("threadId") and self._thread_id and params["threadId"] != self._thread_id:
                 return
+            turn_id = params.get("turnId")
+            if turn_id is not None and method in {
+                "item/agentMessage/delta", "item/started", "item/completed", "item/commandExecution/outputDelta", "error",
+            }:
+                if self._starting_turn:
+                    self._early_updates.append(message)
+                    return
+                if not self._busy or turn_id != self._turn_id:
+                    return
             if method == "item/agentMessage/delta":
                 self._emit("delta", item_id=params["itemId"], text=params.get("delta", ""))
             elif method in {"item/started", "item/completed"}:
@@ -514,6 +528,7 @@ class Session:
             self._starting_turn = False
             self._early_completions.clear()
             self._early_requests.clear()
+            self._early_updates.clear()
             self._thread_id = self._turn_id = None
             self._requests.clear()
             self._items.clear()

@@ -121,6 +121,30 @@ class SessionTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in server.reject.call_args_list],
                          ["other-thread", "old", "late"])
 
+    def test_turn_scoped_updates_only_reach_the_matching_answer(self):
+        session = self.session
+        server = Mock()
+        session._server, session._thread_id = server, "thread"
+
+        def update(turn_id, text):
+            session._event(session._generation, {"method": "item/agentMessage/delta", "params": {
+                "turnId": turn_id, "itemId": "item", "delta": text}})
+
+        def start(*_):
+            update("old", "old")
+            update("new", "first")
+            self.assertFalse(any(kind == "delta" for kind, _ in self.events))
+            result = Future()
+            result.set_result({"turn": {"id": "new", "status": "inProgress"}})
+            return result
+
+        server.request.side_effect = start
+        session.send("next")
+        self.wait(lambda: any(kind == "delta" for kind, _ in self.events))
+        update("old", "late")
+        update("new", "second")
+        self.assertEqual([data["text"] for kind, data in self.events if kind == "delta"], ["first", "second"])
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

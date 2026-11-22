@@ -336,6 +336,43 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(session.busy)
         self.assertEqual(session._generation, 0)
 
+    def test_summary_start_reserves_tab_against_concurrent_send(self):
+        session = self.session
+        constructing, release, sending = (threading.Event() for _ in range(3))
+        errors = []
+        summary = Mock()
+
+        def make_summary(*args, **kwargs):
+            constructing.set()
+            release.wait(3)
+            return summary
+
+        def send():
+            sending.set()
+            try:
+                session.send("next")
+            except RpcError as error:
+                errors.append(str(error))
+
+        summarizer = threading.Thread(target=session.summarize, args=("conversation",))
+        sender = threading.Thread(target=send)
+        with patch("chat_foundation.codex.session.Session", side_effect=make_summary), \
+                patch.object(session._pool, "submit") as submit:
+            summarizer.start()
+            try:
+                self.assertTrue(constructing.wait(1))
+                sender.start()
+                self.assertTrue(sending.wait(1))
+            finally:
+                release.set()
+                summarizer.join(timeout=4)
+                if sender.ident is not None:
+                    sender.join(timeout=4)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("実行中", errors[0])
+        submit.assert_not_called()
+        summary.send.assert_called_once()
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

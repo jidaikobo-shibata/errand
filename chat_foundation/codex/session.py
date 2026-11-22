@@ -597,50 +597,58 @@ class Session:
         return thread
 
     def summarize(self, conversation, model=None, effort=None):
-        if self._closed or self._busy:
-            raise RpcError("応答を待ってから要約してください。")
         if not conversation.strip():
             raise RpcError("要約する会話がありません。")
-        generation = self._generation
         answers, errors = {}, []
 
         def receive(kind, data):
-            if not self._current(generation) or self._summary is not summary:
-                return
-            if kind == "assistant":
-                answers[data["item_id"]] = data["text"]
-            elif kind == "error":
-                errors.append(data["message"])
-            elif kind == "request":
-                errors.append("要約中の操作要求を拒否しました。")
-                summary._server.reject(data["request_id"])
-            elif kind == "state" and not data["busy"]:
-                self._summary = None
-                self._busy = False
-                summary.close(wait=False)
-                text = "\n\n".join(answers.values()).strip()
-                if data.get("status") == "completed" and text and not errors:
-                    self._emit("summary", text="以下は前の会話からの引き継ぎです。\n\n" + text)
-                    message = "要約しました。"
-                else:
-                    message = "要約を作成できませんでした。" + (errors[-1] if errors else "中断または作成に失敗しました。")
-                self._emit("state", busy=False, message=message)
+            with self._lock:
+                if not self._current(generation) or self._summary is not summary:
+                    return
+                if kind == "assistant":
+                    answers[data["item_id"]] = data["text"]
+                elif kind == "error":
+                    errors.append(data["message"])
+                elif kind == "request":
+                    errors.append("要約中の操作要求を拒否しました。")
+                    server = summary._server
+                elif kind == "state" and not data["busy"]:
+                    self._summary = None
+                    self._busy = False
+                    text = "\n\n".join(answers.values()).strip()
+                    if data.get("status") == "completed" and text and not errors:
+                        self._emit("summary", text="以下は前の会話からの引き継ぎです。\n\n" + text)
+                        message = "要約しました。"
+                    else:
+                        message = "要約を作成できませんでした。" + (errors[-1] if errors else "中断または作成に失敗しました。")
+                    self._emit("state", busy=False, message=message)
 
-        summary = Session(receive, codex=self.codex, command=self.command, instructions=self.summary_instructions,
-                          summary_instructions=self.summary_instructions, client_info=self.client_info,
-                          resolve_codex=self.resolve_codex, scratch_prefix=self.scratch_prefix)
-        summary._models = self._models
-        self._summary = summary
-        self._busy = True
-        self._emit("state", busy=True, message="引き継ぎ用の要約を作成中…")
+            if kind == "request" and server is not None:
+                server.reject(data["request_id"])
+            elif kind == "state" and not data["busy"]:
+                summary.close(wait=False)
+
+        with self._lock:
+            if self._closed or self._busy:
+                raise RpcError("応答を待ってから要約してください。")
+            generation = self._generation
+            summary = Session(receive, codex=self.codex, command=self.command, instructions=self.summary_instructions,
+                              summary_instructions=self.summary_instructions, client_info=self.client_info,
+                              resolve_codex=self.resolve_codex, scratch_prefix=self.scratch_prefix)
+            summary._models = self._models
+            self._summary = summary
+            self._busy = True
+            self._emit("state", busy=True, message="引き継ぎ用の要約を作成中…")
         try:
             summary.send("次の会話を新しいCodexスレッドへ引き継ぐために要約してください。\n\n" + conversation,
                          model=model, effort=effort)
         except Exception as error:
-            self._summary = None
-            self._busy = False
+            with self._lock:
+                if self._current(generation) and self._summary is summary:
+                    self._summary = None
+                    self._busy = False
+                    self._emit("state", busy=False, message=str(error))
             summary.close(wait=False)
-            self._emit("state", busy=False, message=str(error))
             raise
 
     def reset(self):

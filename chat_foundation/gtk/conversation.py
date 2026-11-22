@@ -496,7 +496,7 @@ class Conversation(Gtk.Box):
         if getattr(self.session, 'supports_files', True) is False:
             advice = '長い文章は分割して送信してください。'
         else:
-            advice = ('長いテキストはファイルとして保存し、入力欄へドロップするか、'
+            advice = ('長いテキストは改行で分けるか、ファイルとして保存してください。ファイルは入力欄へドロップするか、'
                       'ファイルのパスとお願いを入力してください。')
         self.status.set_text(PROMPT_LIMIT_MESSAGE + advice)
 

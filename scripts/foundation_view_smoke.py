@@ -62,7 +62,14 @@ def run(_):
             assert not view.prompt_fits(separator * 2_000)
         buffer.insert_at_cursor('\n' * 2_000)
         assert buffer.get_line_count() == 1
-        buffer.set_text('a' * 100_000)
+        buffer.set_text('a' * 4_096)
+        buffer.insert_at_cursor('b')
+        assert buffer.get_char_count() == 4_096
+        assert '4,096文字' in view.status.get_text()
+        buffer.set_text('a' * 4_096 + '\nb')
+        buffer.delete(buffer.get_iter_at_offset(4_096), buffer.get_iter_at_offset(4_097))
+        assert buffer.get_line_count() == 2
+        buffer.set_text(('a' * 99 + '\n') * 1_000)
         buffer.insert_at_cursor('b')
         assert buffer.get_char_count() == 100_000
         buffer.set_text('依頼')

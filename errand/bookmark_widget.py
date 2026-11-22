@@ -1,7 +1,7 @@
 """Accessible bookmark menu and local prompt editors, without auto-submission."""
 from gi.repository import Adw, GLib, Gtk, Pango
 
-from chat_foundation.core.prompt_limits import PROMPT_LIMIT_MESSAGE
+from chat_foundation.core.prompt_limits import PROMPT_LIMIT_MESSAGE, fits_prompt
 from chat_foundation.gtk.prompt_input import PromptInput
 
 
@@ -91,7 +91,11 @@ class BookmarkMenu(Gtk.MenuButton):
         body.append(label)
         editor = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
         editor.update_property([Gtk.AccessibleProperty.LABEL], ['依頼文'])
-        editor.get_buffer().set_text(item['text'] if item else text)
+        text = item['text'] if item else text
+        # Keep older oversized prompts editable without wrapping long lines.
+        if not fits_prompt(text):
+            editor.set_wrap_mode(Gtk.WrapMode.NONE)
+        editor.get_buffer().set_text(text)
         scroll = Gtk.ScrolledWindow(vexpand=True, min_content_height=160)
         scroll.set_child(editor)
         scroll.add_css_class('card')

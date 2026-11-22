@@ -13,7 +13,7 @@ def check():
         view = app.window.current
         menu = view.bookmark_button
         key = app.bookmarks.save('納品前チェック', '報告書を確認してください。')
-        oversized = '行\n' * 2_000
+        oversized = '長' * 4_097
         try:
             app.bookmarks.save('長いお願い', oversized)
         except ValueError:

@@ -1,7 +1,8 @@
 """Bounded asynchronous paste and text drop for prompt text views."""
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
-from ..core.prompt_limits import MAX_PROMPT_CHARACTERS, fits_prompt
+from ..core.prompt_limits import (MAX_PROMPT_CHARACTERS, MAX_PROMPT_LINE_CHARACTERS,
+                                  fits_prompt, prompt_lines)
 
 MAX_PASTE_BYTES = 4 * MAX_PROMPT_CHARACTERS
 PASTE_TIMEOUT_MS = 5_000
@@ -20,6 +21,7 @@ class PromptInput:
         self.revision = 0
         buffer = view.get_buffer()
         buffer.connect("insert-text", self.check_insertion)
+        self.deletion_guard = buffer.connect("delete-range", self.check_deletion)
         buffer.connect("changed", self.invalidate)
         buffer.connect("mark-set", self.mark_changed)
         view.connect("paste-clipboard", self.paste)
@@ -86,6 +88,16 @@ class PromptInput:
         offset = location.get_offset()
         if not self.fits(current[:offset] + text + current[offset:]):
             buffer.stop_emission_by_name("insert-text")
+
+    def check_deletion(self, buffer, start, end):
+        if start.get_line() == end.get_line():
+            return
+        current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+        result = current[:start.get_offset()] + current[end.get_offset():]
+        original_max = max(map(len, prompt_lines(current)))
+        if max(map(len, prompt_lines(result))) > max(original_max, MAX_PROMPT_LINE_CHARACTERS):
+            self.report_limit()
+            buffer.stop_emission_by_name("delete-range")
 
     def paste(self, view):
         # Check before deleting the selection, so a rejected paste keeps the draft.
@@ -257,7 +269,8 @@ class PromptInput:
             return False
         buffer.begin_user_action()
         try:
-            buffer.delete(start, end)
+            with buffer.handler_block(self.deletion_guard):
+                buffer.delete(start, end)
             location = buffer.get_iter_at_offset(target)
             buffer.insert(location, text)
             buffer.place_cursor(location)
@@ -285,7 +298,8 @@ class PromptInput:
         buffer.begin_user_action()
         try:
             buffer.select_range(buffer.get_iter_at_offset(start), buffer.get_iter_at_offset(end))
-            buffer.delete_selection(True, True)
+            with buffer.handler_block(self.deletion_guard):
+                buffer.delete_selection(True, True)
             buffer.insert_at_cursor(text)
         finally:
             buffer.end_user_action()

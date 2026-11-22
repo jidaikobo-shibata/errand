@@ -292,24 +292,26 @@ class Session:
             if interrupt:
                 self._interrupt(generation, submission_id)
         except Exception as error:
-            if self._current(generation):
-                with self._lock:
-                    if not self._current(generation):
-                        return
-                    failed, self._server = self._server, None
-                    if failed:
-                        self._stopping_servers.add(failed)
-                    self._thread_id = self._turn_id = None
-                    self._requests.clear()
-                    self._items.clear()
-                    self._mcp_confirmations.clear()
-                    self._generation += 1
-                stopped = not failed or self._stop_server(failed)
+            with self._lock:
+                if not self._current(generation):
+                    return
+                failed, self._server = self._server, None
+                if failed:
+                    self._stopping_servers.add(failed)
+                self._thread_id = self._turn_id = None
+                self._requests.clear()
+                self._items.clear()
+                self._mcp_confirmations.clear()
+                self._generation += 1
+            if failed:
+                self._stop_server(failed)
+            with self._lock:
                 self._busy = False
+                blocked = bool(self._failed_servers)
                 self._emit("requests_clear")
-                self._emit("error", message=str(error) if stopped else STOP_FAILED)
+                self._emit("error", message=STOP_FAILED if blocked else str(error))
                 self._emit("state", busy=False, status="failed", message=(
-                    "接続を破棄しました。次の送信で新しい会話として再接続します。" if stopped else STOP_FAILED))
+                    STOP_FAILED if blocked else "接続を破棄しました。次の送信で新しい会話として再接続します。"))
 
     def _event(self, generation, message):
         with self._lock:

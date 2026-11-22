@@ -34,6 +34,37 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(server.close.call_count, 2)
         self.assertFalse(scratch.exists())
 
+    def test_send_waiting_for_detached_server_reports_failed_stop(self):
+        session = self.session
+        server = Mock()
+        waiting, release = threading.Event(), threading.Event()
+        wait = session._wait_for_server_stops
+
+        def wait_for_stop():
+            waiting.set()
+            return wait()
+
+        def stop():
+            server.close.side_effect = None
+            release.wait(5)
+            raise TimeoutError("stop timed out")
+
+        server.close.side_effect = stop
+        session._server = server
+        with patch.object(session, "_wait_for_server_stops", side_effect=wait_for_stop), \
+                self.assertLogs("chat_foundation.codex.session", level="ERROR"):
+            try:
+                session.reset()
+                session.send("next")
+                self.assertTrue(waiting.wait(1))
+                release.set()
+                self.finished()
+            finally:
+                release.set()
+        state = next(data for kind, data in self.events if kind == "state" and not data["busy"])
+        self.assertIn("停止を確認できません", state["message"])
+        self.assertNotIn("再接続", state["message"])
+
     def test_failed_catalogue_stop_clears_loading_and_retries_on_close(self):
         session = self.session
         server = Mock()

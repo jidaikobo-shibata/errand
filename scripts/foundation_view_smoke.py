@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from chat_foundation.gtk.conversation import Conversation, Gdk, Gio, GLib, Gtk
@@ -48,15 +48,15 @@ def run(_):
         view.input.get_buffer().set_text('依頼')
         buffer = view.input.get_buffer()
         buffer.select_range(buffer.get_start_iter(), buffer.get_end_iter())
-        view.insert_pasted_prompt('長' * 1_820_000, view._prompt_revision)
+        view.prompt_input.insert_pasted_prompt('長' * 1_820_000, view.prompt_input.revision)
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == '依頼'
         assert buffer.get_has_selection()
         assert 'ファイル' in view.status.get_text()
-        view.insert_pasted_prompt('短いお願い', view._prompt_revision)
+        view.prompt_input.insert_pasted_prompt('短いお願い', view.prompt_input.revision)
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == '短いお願い'
-        old_revision = view._prompt_revision
+        old_revision = view.prompt_input.revision
         buffer.place_cursor(buffer.get_start_iter())
-        view.insert_pasted_prompt('差し替え', old_revision)
+        view.prompt_input.insert_pasted_prompt('差し替え', old_revision)
         assert buffer.get_char_count() == len('短いお願い')
         for separator in ('\r', '\r\n', '\u2029'):
             assert not view.prompt_fits(separator * 2_000)
@@ -89,6 +89,24 @@ def run(_):
             GLib.MainContext.default().iteration(False)
             time.sleep(.001)
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == '貼り付け'
+        # A clipboard provider that never answers must be cancelled.
+        from chat_foundation.gtk import prompt_input
+        stalled = Mock()
+        with patch.object(prompt_input, 'PASTE_TIMEOUT_MS', 20):
+            view.prompt_input.paste(stalled)
+            request = view.prompt_input.pending
+            deadline = time.monotonic() + 3
+            while not request.is_cancelled():
+                if time.monotonic() > deadline:
+                    raise AssertionError('Stalled clipboard was not cancelled')
+                GLib.MainContext.default().iteration(False)
+                time.sleep(.001)
+        assert '時間切れ' in view.status.get_text()
+        assert view.prompt_input.pending is None
+        view.prompt_input.paste(stalled)
+        request = view.prompt_input.pending
+        buffer.place_cursor(buffer.get_start_iter())
+        assert request.is_cancelled() and view.prompt_input.pending is None
         view.event('user', {'text': '依頼'})
         view.event('assistant', {'item_id': 'answer', 'text': '回答'})
         assert '依頼' in view.conversation_text()

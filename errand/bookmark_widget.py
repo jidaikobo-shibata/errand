@@ -1,6 +1,9 @@
 """Accessible bookmark menu and local prompt editors, without auto-submission."""
 from gi.repository import Adw, GLib, Gtk, Pango
 
+from chat_foundation.core.prompt_limits import PROMPT_LIMIT_MESSAGE
+from chat_foundation.gtk.prompt_input import PromptInput
+
 
 class BookmarkMenu(Gtk.MenuButton):
     def __init__(self, conversation):
@@ -95,6 +98,7 @@ class BookmarkMenu(Gtk.MenuButton):
         body.append(scroll)
         error = Gtk.Label(wrap=True, xalign=0)
         body.append(error)
+        PromptInput(editor, lambda: error.set_text(PROMPT_LIMIT_MESSAGE), error.set_text)
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         cancel = Gtk.Button(label='キャンセル')
         cancel.connect('clicked', lambda _: dialog.close())

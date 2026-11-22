@@ -63,6 +63,11 @@ def check():
             busy_view.session._busy = False
         new = app.window.current.bookmark_button
         dialog, name, editor, save, error = new.edit(text='翻訳してください。')
+        editor_buffer = editor.get_buffer()
+        original = editor_buffer.get_char_count()
+        editor_buffer.insert_at_cursor('行\n' * 2_000)
+        assert editor_buffer.get_char_count() == original
+        assert '2,000行' in error.get_text()
         assert dialog.has_css_class('errand-window')
         save.emit('clicked')
         assert error.get_text() and len(app.bookmarks.items) == 1

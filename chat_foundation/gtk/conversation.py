@@ -19,10 +19,10 @@ from .markdown_widget import MarkdownView
 from .elicitation_widget import ElicitationView
 from ..core.controller import ConversationController
 from ..core.timing import ResponseTiming
-from ..core.prompt_limits import MAX_PROMPT_CHARACTERS, PROMPT_LIMIT_MESSAGE, fits_prompt
+from ..core.prompt_limits import PROMPT_LIMIT_MESSAGE, fits_prompt
+from .prompt_input import PromptInput
 
 
-MAX_PASTE_BYTES = 4 * MAX_PROMPT_CHARACTERS
 
 
 def label(text):
@@ -67,8 +67,6 @@ class Conversation(Gtk.Box):
         self.pending_submission = None
         self.prompt_history = []
         self._prompt_history_index = None
-        self._prompt_revision = 0
-        self._paste_cancel = None
         self._recalling_prompt = False
         self.session: ConversationController = app.services.conversation(
             self.event, dispatch=GLib.idle_add, codex=codex, command=app.command)
@@ -313,8 +311,7 @@ class Conversation(Gtk.Box):
         Gtk.StyleContext.add_provider_for_display(
             self.get_display(), self.input_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.input = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
-        self.input.connect("paste-clipboard", self.paste_prompt)
-        self.input.get_buffer().connect("insert-text", self.check_prompt_insertion)
+        self.prompt_input = PromptInput(self.input, self.report_prompt_limit, self.status.set_text)
         self.input.get_buffer().connect("changed", self.prompt_edited)
         self.input.get_buffer().connect("mark-set", self.prompt_cursor_moved)
         self.prompt_pointer = Gtk.GestureClick(button=0)
@@ -387,8 +384,7 @@ class Conversation(Gtk.Box):
 
     def close(self):
         self.closed = True
-        if self._paste_cancel is not None:
-            self._paste_cancel.cancel()
+        self.prompt_input.cancel()
         self.clear_navigation_highlight()
         self.app.runtime.unsubscribe(self.setup_event)
         self.bookmark_button.menu.popdown()
@@ -473,7 +469,6 @@ class Conversation(Gtk.Box):
             self.input.grab_focus()
 
     def prompt_edited(self, *_):
-        self._prompt_revision += 1
         if not self._recalling_prompt:
             self._prompt_history_index = None
 
@@ -504,86 +499,6 @@ class Conversation(Gtk.Box):
             advice = ('長いテキストはファイルとして保存し、入力欄へドロップするか、'
                       'ファイルのパスとお願いを入力してください。')
         self.status.set_text(PROMPT_LIMIT_MESSAGE + advice)
-
-    def check_prompt_insertion(self, buffer, location, text, length):
-        # insert-text runs before GTK inserts or lays out the new text.
-        current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-        offset = location.get_offset()
-        if not self.prompt_fits(current[:offset] + text + current[offset:]):
-            buffer.stop_emission_by_name("insert-text")
-
-    def paste_prompt(self, view):
-        # Check before deleting the selection, so a rejected paste keeps the draft.
-        view.stop_emission_by_name("paste-clipboard")
-        if self._paste_cancel is not None:
-            self._paste_cancel.cancel()
-        cancel = self._paste_cancel = Gio.Cancellable()
-        revision = self._prompt_revision
-        data = bytearray()
-
-        def is_current():
-            return not self.closed and not cancel.is_cancelled() and revision == self._prompt_revision
-
-        def read_failed():
-            if is_current():
-                self.status.set_text("クリップボードのテキストを読み取れませんでした。")
-
-        def read_next(stream):
-            remaining = MAX_PASTE_BYTES + 1 - len(data)
-            stream.read_bytes_async(min(16384, remaining), GLib.PRIORITY_DEFAULT, cancel, chunk_ready)
-
-        def chunk_ready(stream, result):
-            try:
-                chunk = stream.read_bytes_finish(result).get_data()
-                if is_current() and chunk:
-                    data.extend(chunk)
-                    if len(data) <= MAX_PASTE_BYTES:
-                        read_next(stream)
-                        return
-                    self.report_prompt_limit()
-                elif is_current():
-                    text = data.decode('utf-8')
-                    if '\x00' in text:
-                        read_failed()
-                    else:
-                        self.insert_pasted_prompt(text, revision)
-            except (GLib.Error, UnicodeError):
-                read_failed()
-            stream.close_async(GLib.PRIORITY_DEFAULT, None, None)
-
-        def stream_ready(clipboard, result):
-            try:
-                stream, _mime = clipboard.read_finish(result)
-                if is_current():
-                    read_next(stream)
-                else:
-                    stream.close_async(GLib.PRIORITY_DEFAULT, None, None)
-            except GLib.Error:
-                read_failed()
-
-        view.get_clipboard().read_async(
-            ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain'], GLib.PRIORITY_DEFAULT, cancel, stream_ready)
-
-    def insert_pasted_prompt(self, text, revision):
-        if self.closed or revision != self._prompt_revision:
-            return
-        if not text:
-            return
-        buffer = self.input.get_buffer()
-        current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-        selection = buffer.get_selection_bounds()
-        if selection:
-            start, end = (mark.get_offset() for mark in selection)
-        else:
-            start = end = buffer.get_iter_at_mark(buffer.get_insert()).get_offset()
-        if not self.prompt_fits(current[:start] + text + current[end:]):
-            return
-        buffer.begin_user_action()
-        try:
-            buffer.delete_selection(True, True)
-            buffer.insert_at_cursor(text)
-        finally:
-            buffer.end_user_action()
 
     def recall_prompt(self, direction):
         buffer = self.input.get_buffer()

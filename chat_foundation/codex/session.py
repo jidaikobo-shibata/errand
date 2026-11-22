@@ -188,8 +188,6 @@ class Session:
         text = text.strip()
         if not text:
             raise RpcError("お願いを入力してください。")
-        if self._busy:
-            raise RpcError("実行中です。完了を待つか、中断してください。")
         if model is not None and (not isinstance(model, str) or not model.strip()):
             raise RpcError("有効なモデルを選んでください。")
         if model:
@@ -204,6 +202,8 @@ class Session:
         with self._lock:
             if self._closed:
                 raise RpcError("この会話は終了しています。")
+            if self._busy:
+                raise RpcError("実行中です。完了を待つか、中断してください。")
             if self._failed_servers:
                 raise RpcError(STOP_FAILED)
             self._submission_id += 1
@@ -211,10 +211,11 @@ class Session:
             self._busy = True
             self._interrupt_requested = False
             self._interrupt_target = None
-        self._emit("user", text=text, started_at=time.monotonic())
-        self._emit("state", busy=True, message="Codexに接続しています…")
-        generation = self._generation
-        self._pool.submit(self._send, generation, text, self._submission_id)
+            generation, submission_id = self._generation, self._submission_id
+            self._emit("user", text=text, started_at=time.monotonic())
+            self._emit("state", busy=True, message="Codexに接続しています…")
+            if self._current(generation):
+                self._pool.submit(self._send, generation, text, submission_id)
 
     def set_approval_reviewer(self, reviewer):
         if self._busy:

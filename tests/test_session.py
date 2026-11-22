@@ -256,6 +256,35 @@ class SessionTests(unittest.TestCase):
         self.assertEqual([call.args[0] for call in server.reject.call_args_list], ["old-1", "old-2"])
         server.close.assert_not_called()
 
+    def test_concurrent_sends_only_accept_one_prompt(self):
+        session = self.session
+        validation = threading.Barrier(2)
+        outcomes = []
+
+        class Models:
+            def __iter__(self):
+                validation.wait(timeout=3)
+                return iter([{"model": "fake"}])
+
+        def send(text):
+            try:
+                session.send(text, model="fake")
+            except RpcError as error:
+                outcomes.append(str(error))
+            else:
+                outcomes.append("accepted")
+
+        session._models = Models()
+        senders = [threading.Thread(target=send, args=(text,)) for text in ("first", "second")]
+        with patch.object(session._pool, "submit") as submit:
+            for sender in senders:
+                sender.start()
+            for sender in senders:
+                sender.join(timeout=4)
+        self.assertEqual(outcomes.count("accepted"), 1)
+        self.assertEqual(sum("実行中" in outcome for outcome in outcomes), 1)
+        submit.assert_called_once()
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

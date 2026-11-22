@@ -18,7 +18,7 @@ def check():
             answers.append((key, value))
             view.remove_request(key)
             return True
-        with patch.object(view.session, 'answer', side_effect=answer):
+        with patch.object(view.session, 'answer_in_background', side_effect=answer):
             view.show_request({'request_id': 'form', 'method': 'mcpServer/elicitation/request', 'params': {
                 'mode': 'form', 'serverName': 'browser-test', 'message': 'ブラウザで確認しますか？',
                 'requestedSchema': {'type': 'object', 'properties': {'allow': {'type': 'boolean'},

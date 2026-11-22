@@ -1114,6 +1114,8 @@ class Conversation(Gtk.Box):
             self.show_request(data)
         elif kind == "request_resolved":
             self.remove_request(data["request_id"])
+        elif kind == "request_error":
+            self.status.set_text(data["message"])
         elif kind == "requests_clear":
             for request_id in list(self.requests):
                 self.remove_request(request_id)
@@ -1167,10 +1169,11 @@ class Conversation(Gtk.Box):
         self.request_box.append(box)
         def respond(result, remember=False):
             try:
+                answer = getattr(self.session, 'answer_in_background', self.session.answer)
                 if remember:
-                    self.session.answer(request_id, result, remember=True)
+                    answer(request_id, result, remember=True)
                 else:
-                    self.session.answer(request_id, result)
+                    answer(request_id, result)
             except Exception as error:
                 self.status.set_text(str(error))
         if method == 'agent/permission':

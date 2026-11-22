@@ -127,6 +127,31 @@ class SessionTests(unittest.TestCase):
             if closer.ident is not None:
                 closer.join(timeout=2)
 
+    def test_background_answer_blocks_duplicate_writes_and_allows_close(self):
+        session = self.session
+        entered, release = threading.Event(), threading.Event()
+        server = Mock()
+        server.close.side_effect = release.set
+
+        def blocked_reply(*_):
+            entered.set()
+            release.wait(5)
+
+        session._server = server
+        server.respond.side_effect = blocked_reply
+        session._request(0, self.confirmation())
+        result = {'action': 'accept', 'content': {}}
+        try:
+            self.assertTrue(session.answer_in_background('confirm', result, remember=True))
+            self.assertTrue(entered.wait(1))
+            self.assertFalse(session.answer_in_background('confirm', result, remember=True))
+            self.assertFalse(session._mcp_confirmations)
+            session.close()
+            self.assertTrue(release.is_set())
+            server.respond.assert_called_once_with('confirm', result)
+        finally:
+            release.set()
+
     def test_delayed_interrupt_does_not_cancel_the_next_submission(self):
         entered, release, done = threading.Event(), threading.Event(), threading.Event()
         original = self.session._interrupt

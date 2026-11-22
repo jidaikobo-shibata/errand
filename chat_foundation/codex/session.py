@@ -56,6 +56,7 @@ class Session:
         self._loading_models = False
         self._catalogue_server = None
         self._requests = {}
+        self._answering_requests = set()
         self._mcp_confirmations = set()
         self._items = {}
         self._scratch = tempfile.mkdtemp(prefix=scratch_prefix)
@@ -384,26 +385,55 @@ class Session:
                     self._emit("error", message=f"未対応の要求を拒否しました: {method}")
 
     def answer(self, request_id, result, remember=False):
+        return self._submit_answer(request_id, result, remember, background=False)
+
+    def answer_in_background(self, request_id, result, remember=False):
+        return self._submit_answer(request_id, result, remember, background=True)
+
+    def _submit_answer(self, request_id, result, remember, *, background):
         from ..core.elicitation import confirmation_key
+
         with self._lock:
             message = self._requests.get(request_id)
-            if message is None:
+            server = self._server
+            token = (self._generation, request_id)
+            if self._closed or message is None or server is None or token in self._answering_requests:
                 return False
             key = (confirmation_key(message.get('params', {})) if remember
                    and message['method'] == 'mcpServer/elicitation/request'
                    and result == {'action': 'accept', 'content': {}} else None)
-            added = key is not None and key not in self._mcp_confirmations
-            if added:
-                self._mcp_confirmations.add(key)
-            try:
-                self._server.respond(request_id, result)
-            except Exception:
-                if added:
-                    self._mcp_confirmations.discard(key)
+            self._answering_requests.add(token)
+            if background:
+                self._pool.submit(self._write_answer, server, token, message, result, key, background=True)
+                return True
+        return self._write_answer(server, token, message, result, key, background=False)
+
+    def _write_answer(self, server, token, message, result, key, *, background):
+        generation, request_id = token
+        try:
+            with self._lock:
+                if not self._current(generation) or self._requests.get(request_id) is not message:
+                    return False
+            server.respond(request_id, result)
+            with self._lock:
+                if not self._current(generation):
+                    return False
+                if key is not None:
+                    self._mcp_confirmations.add(key)
+                if self._requests.get(request_id) is message:
+                    self._requests.pop(request_id)
+                    self._emit("request_resolved", request_id=request_id)
+            return True
+        except Exception as error:
+            if not background:
                 raise
-            self._requests.pop(request_id, None)
-        self._emit("request_resolved", request_id=request_id)
-        return True
+            with self._lock:
+                if self._current(generation) and self._requests.get(request_id) is message:
+                    self._emit("request_error", message=f"回答を送信できませんでした: {error}")
+            return False
+        finally:
+            with self._lock:
+                self._answering_requests.discard(token)
 
     def interrupt(self):
         if self._summary:

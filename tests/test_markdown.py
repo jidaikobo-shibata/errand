@@ -47,6 +47,15 @@ class MarkdownTests(unittest.TestCase):
         self.assertEqual(result[1].rows, (("名前", "数", "中央"), ("**項目**", "12", "値")))
         self.assertEqual(result[1].alignments, ("left", "right", "center"))
 
+    def test_table_does_not_absorb_following_blocks_with_pipes(self):
+        for following, kind in (("> 引用 | メモ", "quote"), ("# 見出し | メモ", "text"),
+                                ("- 項目 | メモ", "text")):
+            with self.subTest(following=following):
+                table, remainder = blocks("| A | B |\n| --- | --- |\n| 1 | 2 |\n" + following)
+                self.assertEqual(table.rows, (("A", "B"), ("1", "2")))
+                self.assertEqual(remainder.kind, kind)
+                self.assertIn("| メモ", remainder.text)
+
     def test_table_escaped_pipes_missing_cells_and_code_fences(self):
         result = blocks("| A | B |\n| --- | --- |\n| a\\|b | `x|y` |\n| one |\n| a | b | extra |")
         self.assertEqual(result[0].rows[1], ("a|b", "`x|y`"))

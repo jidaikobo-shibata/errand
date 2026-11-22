@@ -147,6 +147,8 @@ def prose_blocks(source):
             rows = [tuple(header)]
             index += 2
             while index < len(lines) and lines[index].strip() and "|" in lines[index]:
+                if re.match(r"^ {0,3}(?:>|#{1,6}(?:[ \t]|$)|(?:[-+*]|\d+[.)])[ \t]+)", lines[index]):
+                    break
                 cells = table_cells(lines[index])
                 rows.append(tuple((cells + [""] * len(header))[:len(header)]))
                 index += 1

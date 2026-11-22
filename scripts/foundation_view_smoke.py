@@ -151,6 +151,19 @@ def run(_):
             drop.finish.assert_called_once_with(expected)
             assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == (
                 'YXabc' if expected else 'Xabc')
+        buffer.set_text('abcd')
+        buffer.select_range(buffer.get_iter_at_offset(1), buffer.get_iter_at_offset(3))
+        drop.reset_mock()
+        for offset in (1, 2, 3):
+            with patch.object(view.prompt_input, 'offset_at', return_value=offset):
+                assert not view.prompt_input.text_drop_motion(None, drop, x, y)
+                assert not view.prompt_input.drop_text(None, drop, x, y)
+        drop.read_async.assert_not_called()
+        drop.finish.assert_not_called()
+        assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'abcd'
+        assert tuple(mark.get_offset() for mark in buffer.get_selection_bounds()) == (1, 3)
+        with patch.object(view.prompt_input, 'offset_at', return_value=4):
+            assert view.prompt_input.text_drop_motion(None, drop, x, y) == Gdk.DragAction.MOVE
         drop.get_formats.return_value = Gdk.ContentFormats.new(['text/plain', 'text/uri-list'])
         assert not view.prompt_input.accept_text_drop(None, drop)
         view.event('user', {'text': '依頼'})

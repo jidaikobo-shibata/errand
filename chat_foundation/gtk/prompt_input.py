@@ -116,7 +116,16 @@ class PromptInput:
                 and not formats.contain_mime_type("text/uri-list")
                 and any(formats.contain_mime_type(mime) for mime in TEXT_FORMATS))
 
-    def text_drop_motion(self, _target, drop, _x, _y):
+    def drop_hits_selection(self, offset):
+        bounds = self.view.get_buffer().get_selection_bounds()
+        return bool(bounds and bounds[0].get_offset() <= offset <= bounds[1].get_offset())
+
+    def text_drop_motion(self, _target, drop, x, y):
+        if self.drop_hits_selection(self.offset_at(x, y)):
+            return Gdk.DragAction(0)
+        return self.text_drop_action(drop)
+
+    def text_drop_action(self, drop):
         actions = drop.get_actions() & TEXT_DROP_ACTIONS
         drag = drop.get_drag()
         # Prefer moving text within the application, and copying from outside.
@@ -129,13 +138,16 @@ class PromptInput:
     def drop_text(self, target, drop, x, y):
         if not self.accept_text_drop(target, drop):
             return False
-        action = self.text_drop_motion(target, drop, x, y)
+        offset = self.offset_at(x, y)
+        if self.drop_hits_selection(offset):
+            return False
+        action = self.text_drop_action(drop)
         drag = drop.get_drag()
         if drag is not None:
             selected = drag.get_selected_action()
             if selected in (Gdk.DragAction.COPY, Gdk.DragAction.MOVE) and selected & drop.get_actions():
                 action = selected
-        self.read_text(drop, self.offset_at(x, y), drop=drop, action=action)
+        self.read_text(drop, offset, drop=drop, action=action)
         return True
 
     def source_name(self):

@@ -545,13 +545,13 @@ class Session:
                     target = (generation, submission_id, turn_id)
                     if self._interrupt_target == target:
                         return
-                    self._cancel_interrupt_deadline()
                     self._interrupt_target = target
-                    timer = threading.Timer(INTERRUPT_TIMEOUT_SECONDS, self._interrupt_deadline,
-                                            args=(server, target))
-                    timer.daemon = False
-                    self._interrupt_timer = timer
-                    timer.start()
+                    if self._interrupt_timer is None:
+                        timer = threading.Timer(INTERRUPT_TIMEOUT_SECONDS, self._interrupt_deadline,
+                                                args=(server, generation, submission_id))
+                        timer.daemon = False
+                        self._interrupt_timer = timer
+                        timer.start()
             if thread_id is None:
                 self._finish_interrupted_server(server, stopped_generation)
                 return
@@ -572,12 +572,10 @@ class Session:
             self._interrupt_timer = None
         self._interrupt_target = None
 
-    def _interrupt_deadline(self, server, target):
+    def _interrupt_deadline(self, server, generation, submission_id):
         with self._lock:
-            generation, submission_id, turn_id = target
             if (not self._current(generation) or self._submission_id != submission_id
-                    or not self._busy or self._turn_id != turn_id or self._server is not server
-                    or self._interrupt_target != target):
+                    or not self._busy or not self._interrupt_requested or self._server is not server):
                 return
             stopped_generation = self._detach_interrupted_server(server)
         self._finish_interrupted_server(server, stopped_generation)

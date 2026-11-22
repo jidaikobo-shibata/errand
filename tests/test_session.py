@@ -675,6 +675,27 @@ class SessionTests(unittest.TestCase):
 
         server.request.assert_called_once_with("turn/interrupt", {"threadId": "thread", "turnId": "turn"})
 
+    def test_turn_id_arrival_does_not_extend_pending_interrupt_deadline(self):
+        session = self.session
+        server = Mock()
+        reply = Future()
+        reply.set_result({})
+        server.request.return_value = reply
+        session._server, session._thread_id = server, "thread"
+        session._busy = session._starting_turn = session._interrupt_requested = True
+
+        with patch('chat_foundation.codex.session.threading.Timer') as timer:
+            session._interrupt(session._generation, session._submission_id)
+            session._turn_id, session._starting_turn = "turn", False
+            session._interrupt(session._generation, session._submission_id)
+            timer.assert_called_once()
+            callback = timer.call_args.args[1]
+            callback(*timer.call_args.kwargs["args"])
+
+        server.request.assert_called_once_with("turn/interrupt", {"threadId": "thread", "turnId": "turn"})
+        server.close.assert_called_once_with()
+        self.assertFalse(session.busy)
+
     def test_interrupt_deadline_stops_cli_without_turn_start_response(self):
         session = self.session
         server = Mock()

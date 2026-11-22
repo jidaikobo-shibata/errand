@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, PropertyMock, patch
 
 from errand.protocol import CodexMissing, RpcError, server_command
 from errand.session import Session
@@ -372,6 +372,13 @@ class SessionTests(unittest.TestCase):
         self.assertIn("実行中", errors[0])
         submit.assert_not_called()
         summary.send.assert_called_once()
+
+    def test_interrupt_keeps_the_original_summary_target(self):
+        summary = Mock()
+        with patch.object(SharedSession, "_summary", new_callable=PropertyMock, create=True) as current:
+            current.side_effect = [summary, None]
+            self.session.interrupt()
+        summary.interrupt.assert_called_once_with()
 
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session

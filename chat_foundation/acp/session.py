@@ -434,19 +434,20 @@ class Session:
                     pass
 
     def interrupt(self, *, expected_turn=None):
-        if self._summary and expected_turn is None:
-            self._summary.interrupt()
-            return
         with self._lock:
-            if (self._closed or not self._busy or self._interrupt_requested
-                    or (expected_turn is not None and self._item_id != expected_turn)):
+            summary = self._summary if expected_turn is None else None
+            if summary is None:
+                if (self._closed or not self._busy or self._interrupt_requested
+                        or (expected_turn is not None and self._item_id != expected_turn)):
+                    return
+                self._interrupt_requested = True
+                generation = self._generation
+                turn_id = self._item_id
+                self._emit('requests_clear', generation)
+                self._emit('state', generation, busy=True, message='中断しています…')
+                self._background_cleanup(lambda: self._interrupt(generation, turn_id))
                 return
-            self._interrupt_requested = True
-            generation = self._generation
-            turn_id = self._item_id
-            self._emit('requests_clear', generation)
-            self._emit('state', generation, busy=True, message='中断しています…')
-            self._background_cleanup(lambda: self._interrupt(generation, turn_id))
+        summary.interrupt()
 
     def _turn_cleanup_in_progress(self, turn_id):
         return turn_id is not None and turn_id in (self._cancel_notice_turn, self._stopping_turn)

@@ -502,16 +502,18 @@ class Session:
                 self._answering_requests.discard(token)
 
     def interrupt(self):
-        if self._summary:
-            self._summary.interrupt()
-            return
         with self._lock:
-            if not self._busy:
+            summary = self._summary
+            if summary is None:
+                if self._closed or not self._busy:
+                    return
+                self._interrupt_requested = True
+                generation, submission_id = self._generation, self._submission_id
+                self._emit("state", busy=True, message="中断しています…")
+                if self._current(generation):
+                    self._pool.submit(self._interrupt, generation, submission_id)
                 return
-            self._interrupt_requested = True
-            generation, submission_id = self._generation, self._submission_id
-        self._emit("state", busy=True, message="中断しています…")
-        self._pool.submit(self._interrupt, generation, submission_id)
+        summary.interrupt()
 
     def _interrupt(self, generation, submission_id):
         try:

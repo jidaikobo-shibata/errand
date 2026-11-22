@@ -66,12 +66,31 @@ def run(_):
         buffer.insert_at_cursor('b')
         assert buffer.get_char_count() == 4_096
         assert '4,096文字' in view.status.get_text()
-        end = buffer.get_end_iter()
-        buffer.select_range(end, buffer.get_iter_at_offset(4_095))
+        buffer.set_text('a' * 4_095)
+        buffer.begin_user_action()
+        buffer.insert_at_cursor('b')
+        buffer.end_user_action()
+        buffer.select_range(buffer.get_end_iter(), buffer.get_iter_at_offset(4_094))
+        buffer.begin_user_action()
         buffer.delete_selection(True, True)
-        buffer.insert_at_cursor('日本')
+        buffer.end_user_action()
+        buffer.begin_user_action()
+        buffer.insert_at_cursor('日本語')
+        buffer.end_user_action()
+        deadline = time.monotonic() + 3
+        while not buffer.get_has_selection():
+            if time.monotonic() > deadline:
+                raise AssertionError('Rejected replacement was not restored')
+            GLib.MainContext.default().iteration(False)
         assert buffer.get_char_count() == 4_096
-        assert tuple(it.get_offset() for it in buffer.get_selection_bounds()) == (4_095, 4_096)
+        assert tuple(it.get_offset() for it in buffer.get_selection_bounds()) == (4_094, 4_096)
+        buffer.undo()
+        assert buffer.get_char_count() == 4_095
+        buffer.redo()
+        assert buffer.get_char_count() == 4_096
+        buffer.redo()
+        assert buffer.get_char_count() == 4_096
+        buffer.select_range(buffer.get_end_iter(), buffer.get_iter_at_offset(4_095))
         buffer.delete_selection(True, True)
         buffer.insert_at_cursor('日')
         assert buffer.get_text(buffer.get_iter_at_offset(4_095), buffer.get_end_iter(), True) == '日'

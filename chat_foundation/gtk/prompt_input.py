@@ -22,10 +22,13 @@ class PromptInput:
         self.replaced_selection = None
         self.selection_idle = None
         self.preediting = False
+        self.rejected_redo = None
         buffer = view.get_buffer()
         self.insertion_guard = buffer.connect("insert-text", self.check_insertion)
         self.deletion_guard = buffer.connect("delete-range", self.check_deletion)
         buffer.connect("changed", self.invalidate)
+        self.redo_guard = buffer.connect("redo", self.check_redo)
+        buffer.connect("notify::can-redo", self.redo_changed)
         buffer.connect("mark-set", self.mark_changed)
         view.connect("paste-clipboard", self.paste)
         view.connect("unmap", self.cancel)
@@ -116,13 +119,44 @@ class PromptInput:
         if replacement is not None:
             expected, removed, left, cursor_at_left = replacement
             if current == expected and offset == left:
-                with buffer.handler_block(self.insertion_guard):
+                GLib.idle_add(self.restore_rejected_selection, buffer, replacement, self.revision)
+
+    def restore_rejected_selection(self, buffer, replacement, revision):
+        if revision != self.revision:
+            return GLib.SOURCE_REMOVE
+        expected, removed, left, cursor_at_left = replacement
+        original = expected[:left] + removed + expected[left:]
+        # Undo GTK's deletion after it has closed the input action. This keeps
+        # the restoration out of the undo stack.
+        with buffer.handler_block(self.insertion_guard), buffer.handler_block(self.deletion_guard):
+            if buffer.get_can_undo():
+                buffer.undo()
+                current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+                if current == original:
+                    self.rejected_redo = original
+                else:
+                    # A coalesced undo may include earlier edits.
+                    with buffer.handler_block(self.redo_guard):
+                        buffer.redo()
                     buffer.insert(buffer.get_iter_at_offset(left), removed)
-                start = buffer.get_iter_at_offset(left)
-                end = buffer.get_iter_at_offset(left + len(removed))
-                if not cursor_at_left:
-                    start, end = end, start
-                buffer.select_range(start, end)
+            else:
+                buffer.insert(buffer.get_iter_at_offset(left), removed)
+        start = buffer.get_iter_at_offset(left)
+        end = buffer.get_iter_at_offset(left + len(removed))
+        if not cursor_at_left:
+            start, end = end, start
+        buffer.select_range(start, end)
+        return GLib.SOURCE_REMOVE
+
+    def check_redo(self, buffer):
+        if self.rejected_redo is not None:
+            current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
+            if current == self.rejected_redo:
+                buffer.stop_emission_by_name("redo")
+
+    def redo_changed(self, buffer, _property):
+        if not buffer.get_can_redo():
+            self.rejected_redo = None
 
     def check_deletion(self, buffer, start, end):
         self.clear_replaced_selection()

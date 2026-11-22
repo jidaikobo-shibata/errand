@@ -31,6 +31,15 @@ class TransportTests(unittest.TestCase):
                 future.result(timeout=0)
         disconnected.assert_called_once()
 
+    def test_request_after_reader_ends_fails_without_writing(self):
+        transport = JsonRpcProcess([], '.', Mock(), Mock(), Mock())
+        transport._process = Mock(stdout=BytesIO(), poll=Mock(return_value=None))
+        transport._read_stdout()
+
+        with self.assertRaisesRegex(RpcError, '接続が切れました'):
+            transport.request('too-late').result(timeout=0)
+        transport._process.stdin.write.assert_not_called()
+
     def test_write_failure_keeps_existing_disconnect_error(self):
         transport = JsonRpcProcess([], '.', Mock(), Mock(), Mock())
 

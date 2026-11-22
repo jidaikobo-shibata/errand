@@ -30,6 +30,7 @@ class JsonRpcProcess:
         self._next_id = 0
         self._process = None
         self._closed = False
+        self._read_error = None
         self._stopped = False
         self._stderr = []
         self._readers = []
@@ -59,6 +60,9 @@ class JsonRpcProcess:
     def request(self, method, params=None):
         future = Future()
         with self._lock:
+            if self._read_error is not None:
+                future.set_exception(RpcError(self._read_error))
+                return future
             self._next_id += 1
             request_id = self._next_id
             self._pending[request_id] = future
@@ -85,7 +89,7 @@ class JsonRpcProcess:
             message = {"jsonrpc": self.jsonrpc, **message}
         data = (json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8")
         with self._write_lock:
-            if self._closed or not self._process or self._process.poll() is not None:
+            if self._closed or self._read_error is not None or not self._process or self._process.poll() is not None:
                 raise RpcError(f"{self.label}との接続が終了しています。新しいお願いで再接続してください。")
             try:
                 self._process.stdin.write(data)
@@ -127,8 +131,12 @@ class JsonRpcProcess:
         except Exception as exc:
             error = exc
         finally:
-            if not self._closed:
-                error = error or RpcError(f"{self.label}との接続が切れました。新しいお願いで再接続してください。")
+            error = error or RpcError(f"{self.label}との接続が切れました。新しいお願いで再接続してください。")
+            with self._lock:
+                disconnected = not self._closed
+                if disconnected:
+                    self._read_error = str(error)
+            if disconnected:
                 self._fail_pending(error)
                 self.on_disconnect(str(error))
 

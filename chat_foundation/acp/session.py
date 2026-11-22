@@ -117,46 +117,50 @@ class Session:
                     raise RpcError('接続を終了しました。')
                 self._server = server
                 self._initializing_disconnected = False
-            server.start()
-            result = server.request('initialize', {
-                'protocolVersion': 1, 'clientCapabilities': {},
-                'clientInfo': spec.get('client_info', {'name': 'chat-foundation', 'version': '1'}),
-            }).result(timeout=30)
-            if result.get('protocolVersion') != 1:
-                raise RpcError('このACPバージョンには対応していません。')
-            if spec.get('auth'):
-                method = spec['auth'].get('methodId')
-                if method not in {entry.get('id') for entry in result.get('authMethods', [])}:
-                    raise RpcError('指定した認証方法に対応していません。')
-                server.request('authenticate', spec['auth']).result(timeout=30)
-            result = server.request('session/new', {'cwd': spec['cwd'], 'mcpServers': []}).result(timeout=60)
-            if not isinstance(result.get('sessionId'), str) or not result['sessionId']:
-                raise RpcError('会話を開始できませんでした。')
-            mode = (result.get('modes') or {}).get('currentModeId')
-            if self.required_mode and mode != self.required_mode:
-                # Start with the explicitly configured default, never an inherited grant.
-                self._set_mode(server, result['sessionId'], self.required_mode)
-            self._active_mode = self.required_mode or mode
-            self._available_modes = {m['id'] for m in (result.get('modes') or {}).get('availableModes', [])}
-            models = result.get('models') or {}
-            excluded = set(spec.get('excluded_models', ()))
-            entries = []
-            for entry in models.get('availableModels') or []:
-                model = entry.get('modelId')
-                if isinstance(model, str) and model and model not in excluded:
-                    entries.append({'model': model, 'displayName': entry.get('name', model),
-                                    'description': entry.get('description', ''), 'supportedReasoningEfforts': []})
-            current = models.get('currentModelId') or self.default_model or 'default'
-            if isinstance(current, str) and current not in excluded and not any(e['model'] == current for e in entries):
-                entries.insert(0, {'model': current, 'displayName': current, 'supportedReasoningEfforts': []})
-            with self._lock:
-                if not self._current(generation) or self._server is not server or self._initializing_disconnected:
-                    raise RpcError('接続を終了しました。')
-                self._session_id = result['sessionId']
-                self._models = entries
-                self._supports_model_selection = bool(models)
-                self.default_model = current
-            return server
+            try:
+                server.start()
+                result = server.request('initialize', {
+                    'protocolVersion': 1, 'clientCapabilities': {},
+                    'clientInfo': spec.get('client_info', {'name': 'chat-foundation', 'version': '1'}),
+                }).result(timeout=30)
+                if result.get('protocolVersion') != 1:
+                    raise RpcError('このACPバージョンには対応していません。')
+                if spec.get('auth'):
+                    method = spec['auth'].get('methodId')
+                    if method not in {entry.get('id') for entry in result.get('authMethods', [])}:
+                        raise RpcError('指定した認証方法に対応していません。')
+                    server.request('authenticate', spec['auth']).result(timeout=30)
+                result = server.request('session/new', {'cwd': spec['cwd'], 'mcpServers': []}).result(timeout=60)
+                if not isinstance(result.get('sessionId'), str) or not result['sessionId']:
+                    raise RpcError('会話を開始できませんでした。')
+                mode = (result.get('modes') or {}).get('currentModeId')
+                if self.required_mode and mode != self.required_mode:
+                    # Start with the explicitly configured default, never an inherited grant.
+                    self._set_mode(server, result['sessionId'], self.required_mode)
+                self._active_mode = self.required_mode or mode
+                self._available_modes = {m['id'] for m in (result.get('modes') or {}).get('availableModes', [])}
+                models = result.get('models') or {}
+                excluded = set(spec.get('excluded_models', ()))
+                entries = []
+                for entry in models.get('availableModels') or []:
+                    model = entry.get('modelId')
+                    if isinstance(model, str) and model and model not in excluded:
+                        entries.append({'model': model, 'displayName': entry.get('name', model),
+                                        'description': entry.get('description', ''), 'supportedReasoningEfforts': []})
+                current = models.get('currentModelId') or self.default_model or 'default'
+                if isinstance(current, str) and current not in excluded and not any(e['model'] == current for e in entries):
+                    entries.insert(0, {'model': current, 'displayName': current, 'supportedReasoningEfforts': []})
+                with self._lock:
+                    if not self._current(generation) or self._server is not server or self._initializing_disconnected:
+                        raise RpcError('接続を終了しました。')
+                    self._session_id = result['sessionId']
+                    self._models = entries
+                    self._supports_model_selection = bool(models)
+                    self.default_model = current
+                return server
+            except Exception:
+                self._dispose_connection(expected_server=server)
+                raise
 
     def _set_mode(self, server, session_id, mode):
         with self._lock:
@@ -183,7 +187,6 @@ class Session:
                        default_model=self.default_model, default_effort=None)
         except Exception:
             if self._current(generation):
-                self._dispose_connection()
                 message = STOP_FAILED if self._failed_server else (
                     'CLIの起動・接続に失敗しました。実行ファイル、APIキー、CLIの対応バージョンを確認してください。')
                 self._emit('models_error', generation, message=message)
@@ -247,6 +250,7 @@ class Session:
         self._pool.submit(self._send, generation, text, model, prompt)
 
     def _send(self, generation, text, model, prompt):
+        server = None
         try:
             server = self._connect(generation)
             if not self._current(generation):
@@ -286,7 +290,8 @@ class Session:
             self._finish(generation, result.get('stopReason'))
         except Exception:
             if self._current(generation):
-                self._dispose_connection()
+                if server is not None:
+                    self._dispose_connection(expected_server=server)
                 if not self._interrupt_requested and not self._failed_server:
                     self._emit('error', generation, message=(
                         f'{self.assistant_name}の処理に失敗しました。CLIの認証・利用上限を確認してください。'
@@ -545,8 +550,10 @@ class Session:
             if completion is not None:
                 self._finish(*completion)
 
-    def _dispose_connection(self, expected_turn=None, *, interrupt_generation=None):
+    def _dispose_connection(self, expected_turn=None, *, interrupt_generation=None, expected_server=None):
         with self._lock:
+            if expected_server is not None and self._server is not expected_server:
+                return
             if expected_turn is not None and (self._item_id != expected_turn or not self._busy):
                 return
             if interrupt_generation is not None and (

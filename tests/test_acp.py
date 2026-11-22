@@ -710,6 +710,49 @@ class ACPTests(unittest.TestCase):
         self.assertTrue(any(kind == 'models_error' for kind, _ in events))
         server.close.assert_called_once_with()
 
+    def test_failed_model_connection_stops_before_a_new_connection_starts(self):
+        first, second = Mock(), Mock()
+        stopping, release, connected = (threading.Event() for _ in range(3))
+        events = []
+
+        def response(method, params):
+            result = Future()
+            result.set_result({'initialize': {'protocolVersion': 1},
+                               'session/new': {'sessionId': 'second'},
+                               'session/prompt': {'stopReason': 'end_turn'}}[method])
+            return result
+
+        factory = Mock(side_effect=[first, second])
+        first.request.side_effect = OSError('initialization failed')
+        second.start.side_effect = connected.set
+        second.request.side_effect = response
+        session = Session(lambda kind, data: events.append((kind, data)), instructions='',
+                          summary_instructions='', process_factory=factory, default_model='cached',
+                          launch=lambda *_: {'command': [], 'cwd': '.', 'environment': {}})
+        session._models = [{'model': 'cached'}]
+        self.addCleanup(session.close)
+
+        dispose = session._dispose_connection
+
+        def pause_before_disposal(*args, **kwargs):
+            if session._server is first:
+                stopping.set()
+                release.wait(3)
+            return dispose(*args, **kwargs)
+
+        with patch.object(session, '_dispose_connection', side_effect=pause_before_disposal):
+            try:
+                self.assertTrue(session.load_models())
+                self.assertTrue(stopping.wait(1))
+                session.send('next')
+                self.assertFalse(connected.wait(0.1))
+            finally:
+                release.set()
+            self.until(lambda: any(kind == 'state' and data.get('status') == 'completed'
+                                   for kind, data in events))
+        self.assertIs(session._server, second)
+        second.close.assert_not_called()
+
     def test_summary_reserves_tab_and_ignores_a_second_completion(self):
         session, events, _ = self.make_session()
         child = Mock()

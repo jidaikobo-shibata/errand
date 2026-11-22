@@ -80,6 +80,15 @@ class PromptInput:
         text_drop.connect("drop", self.drop_text)
         view.add_controller(text_drop)
 
+    def ready_for(self, action):
+        if self.preediting:
+            self.report_error(f"文字の変換を確定してから{action}してください。")
+            return False
+        if self.pending is not None:
+            self.report_error(f"テキストを読み取っています。入力欄に反映されてから{action}してください。")
+            return False
+        return True
+
     def fits(self, text):
         if fits_prompt(text):
             return True

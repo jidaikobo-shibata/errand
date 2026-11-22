@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline bookmark UI checks; use a private Wayland display."""
 from pathlib import Path
+from unittest.mock import Mock
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from errand.ui import Application, GLib, Gtk
@@ -77,6 +78,18 @@ def check():
         assert app.bookmarks.items[-1]['text'] == '翻訳してください。'
         dialog, name, editor, save, error = new.edit(app.bookmarks.items[0])
         name.set_text('納品前の確認')
+        assert not save.get_focus_on_click()
+        editor.emit('preedit-changed', '変換中')
+        save.emit('clicked')
+        assert dialog.get_visible() and '変換を確定' in error.get_text()
+        assert app.bookmarks.items[0]['name'] != '納品前の確認'
+        editor.emit('preedit-changed', '')
+        prompt_input = editor.get_buffer()._prompt_input()
+        prompt_input.read_text(Mock())
+        save.emit('clicked')
+        assert dialog.get_visible() and '入力欄に反映' in error.get_text()
+        assert app.bookmarks.items[0]['name'] != '納品前の確認'
+        prompt_input.cancel()
         save.emit('clicked')
         assert app.bookmarks.items[0]['id'] == key
         assert app.bookmarks.items[0]['name'] == '納品前の確認'

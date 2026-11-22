@@ -576,11 +576,7 @@ class Conversation(Gtk.Box):
             self.remove_attachment(path)
 
     def send(self, _):
-        if self.prompt_input.preediting:
-            self.status.set_text("文字の変換を確定してから送信してください。")
-            return
-        if self.prompt_input.pending is not None:
-            self.status.set_text("テキストを読み取っています。入力欄に反映されてから送信してください。")
+        if not self.prompt_input.ready_for("送信"):
             return
         buffer = self.input.get_buffer()
         text = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False)

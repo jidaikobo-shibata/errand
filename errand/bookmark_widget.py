@@ -102,14 +102,16 @@ class BookmarkMenu(Gtk.MenuButton):
         body.append(scroll)
         error = Gtk.Label(wrap=True, xalign=0)
         body.append(error)
-        PromptInput(editor, lambda: error.set_text(PROMPT_LIMIT_MESSAGE), error.set_text)
+        prompt_input = PromptInput(editor, lambda: error.set_text(PROMPT_LIMIT_MESSAGE), error.set_text)
         buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
         cancel = Gtk.Button(label='キャンセル')
         cancel.connect('clicked', lambda _: dialog.close())
         buttons.append(cancel)
-        save = Gtk.Button(label='保存')
+        save = Gtk.Button(label='保存', focus_on_click=False)
         save.add_css_class('suggested-action')
         def accept(_):
+            if not prompt_input.ready_for("保存"):
+                return
             buffer = editor.get_buffer()
             try:
                 self.store.save(name.get_text(), buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True),

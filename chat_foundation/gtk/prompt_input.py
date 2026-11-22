@@ -35,6 +35,7 @@ class PromptInput:
         view.connect("unmap", self.cancel)
         view.connect("unmap", self.clear_replaced_selection)
         view.connect("preedit-changed", self.preedit_changed)
+        view.connect("cut-clipboard", self.check_cut)
         for signal in ("delete-from-cursor", "backspace", "cut-clipboard"):
             view.connect(signal, self.begin_explicit_deletion)
             view.connect_after(signal, self.end_explicit_deletion)
@@ -164,6 +165,19 @@ class PromptInput:
             return True
         self.report_limit()
         return False
+
+    def check_cut(self, view):
+        buffer = view.get_buffer()
+        bounds = buffer.get_selection_bounds()
+        if not bounds:
+            # GTK also supports cutting from its keyboard selection anchor.
+            anchor = buffer.get_mark("anchor")
+            if anchor is None:
+                return
+            bounds = [buffer.get_iter_at_mark(mark) for mark in (anchor, buffer.get_insert())]
+            bounds.sort(key=lambda it: it.get_offset())
+        if not self.deletion_fits(buffer, *bounds):
+            view.stop_emission_by_name("cut-clipboard")
 
     def begin_explicit_deletion(self, *_):
         self.explicit_deletion_depth += 1

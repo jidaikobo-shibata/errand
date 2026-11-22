@@ -112,6 +112,18 @@ def run(_):
                 raise AssertionError('Standalone selection deletion did not apply')
             GLib.MainContext.default().iteration(False)
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'bc'
+        buffer.set_text('a' * 4_096 + '\nb')
+        buffer.select_range(buffer.get_iter_at_offset(4_096), buffer.get_iter_at_offset(4_097))
+        cut_clipboard = view.input.get_clipboard()
+        original_content = Gdk.ContentProvider.new_for_bytes(
+            'text/plain;charset=utf-8', GLib.Bytes.new(b'previous clipboard'))
+        assert cut_clipboard.set_content(original_content)
+        view.status.set_text('検証中')
+        view.input.emit('cut-clipboard')
+        assert cut_clipboard.get_content() == original_content
+        assert buffer.get_line_count() == 2
+        assert tuple(it.get_offset() for it in buffer.get_selection_bounds()) == (4_096, 4_097)
+        assert '4,096文字' in view.status.get_text()
         for delete in (
                 lambda: view.input.emit('delete-from-cursor', Gtk.DeleteType.CHARS, 1),
                 lambda: view.input.emit('backspace'),

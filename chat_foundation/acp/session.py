@@ -232,14 +232,25 @@ class Session:
                 if self._interrupt_requested:
                     self._finish(generation, 'cancelled')
                     return
-                self._prompt_future = server.request('session/prompt', {
-                    'sessionId': self._session_id, 'prompt': prompt,
-                })
-                if self._prompt_future.done():
-                    self._prompt_future.result()
+                session_id, turn_id = self._session_id, self._item_id
+            # Sending to the pipe can block. Closing the session must still be
+            # able to acquire the state lock and stop the subprocess.
+            future = server.request('session/prompt', {'sessionId': session_id, 'prompt': prompt})
+            with self._lock:
+                if not self._current(generation):
+                    return
+                interrupted = self._interrupt_requested
+                if not interrupted:
+                    self._prompt_future = future
+                    if future.done():
+                        future.result()
+            if interrupted:
+                self._dispose_connection(expected_turn=turn_id)
+                self._finish(generation, 'cancelled')
+                return
             self._emit('submitted', generation, text=text)
             self._emit('state', generation, busy=True, message='実行中…')
-            result = self._prompt_future.result(timeout=300)
+            result = future.result(timeout=300)
             self._finish(generation, result.get('stopReason'))
         except Exception:
             if self._current(generation):
@@ -385,13 +396,14 @@ class Session:
                 if (not self._current(generation) or self._item_id != turn_id
                         or not self._busy or not self._interrupt_requested):
                     return
-                if self._server and self._session_id:
-                    self._server.notify('session/cancel', {'sessionId': self._session_id})
                 future = self._prompt_future
-            if future:
-                future.result(timeout=5)
-            else:
+                if future is not None and self._server and self._session_id:
+                    self._server.notify('session/cancel', {'sessionId': self._session_id})
+            if future is None:
+                # A write may be blocked before it can return its Future.
                 self._dispose_connection(expected_turn=turn_id)
+            else:
+                future.result(timeout=5)
         except Exception:
             if self._current(generation):
                 self._dispose_connection(expected_turn=turn_id)
@@ -490,7 +502,8 @@ class Session:
                 return
             self._closed = True
             self._generation += 1
-            self._cancel_permissions()
+            # Closing the transport ends pending requests without pipe writes.
+            self._requests.clear()
             summary, self._summary = self._summary, None
 
         def cleanup():

@@ -1,3 +1,4 @@
+from concurrent.futures import Future
 import json
 import os
 import signal
@@ -8,7 +9,7 @@ import tempfile
 import time
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from chat_foundation.acp.session import Session
 
@@ -39,6 +40,55 @@ class ACPTests(unittest.TestCase):
             time.sleep(.005)
 
     @unittest.skipUnless(sys.platform == 'linux', 'Linux /proc process-liveness check')
+    def test_blocked_prompt_write_does_not_prevent_close_or_interrupt(self):
+        for close in (True, False):
+            with self.subTest(close=close):
+                entered, release, finished = (threading.Event() for _ in range(3))
+                server = Mock()
+                server.close.side_effect = release.set
+
+                def request(_method, _params):
+                    entered.set()
+                    if not release.wait(3):
+                        raise AssertionError('Transport was not closed')
+                    future = Future()
+                    future.set_exception(RuntimeError('transport closed'))
+                    return future
+
+                server.request.side_effect = request
+                events = []
+                session = Session(lambda kind, data: events.append((kind, data)),
+                                  dispatch=lambda fn: fn(), launch=Mock(), instructions='work',
+                                  summary_instructions='summary')
+                session._server = server
+                session._session_id = 'test-session'
+                session._busy = True
+                try:
+                    with patch.object(session, '_connect', return_value=server):
+                        worker = session._pool.submit(session._send, session._generation, 'test', None, [])
+                        self.assertTrue(entered.wait(1))
+
+                        def stop():
+                            if close:
+                                session.close(wait=False)
+                            else:
+                                session.interrupt()
+                            finished.set()
+
+                        stopping = threading.Thread(target=stop)
+                        stopping.start()
+                        try:
+                            self.assertTrue(finished.wait(1))
+                            self.assertTrue(release.wait(1))
+                            worker.result(timeout=1)
+                        finally:
+                            release.set()
+                            stopping.join(timeout=2)
+                    self.assertFalse(any(kind == 'submitted' for kind, _ in events))
+                finally:
+                    release.set()
+                    session.close()
+
     def test_async_close_completes_before_interpreter_exits(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

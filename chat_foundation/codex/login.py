@@ -1,5 +1,7 @@
 """Browser sign-in managed by Codex; no product, GTK or account token storage."""
 
+import logging
+import shutil
 import threading
 import tempfile
 from urllib.parse import urlsplit
@@ -69,6 +71,7 @@ class Login:
 
     def _run(self):
         server = None
+        directory = None
         try:
             if self.command:
                 command = self.command
@@ -77,37 +80,37 @@ class Login:
             else:
                 raise RpcError("Codexの実行ファイル探索処理が設定されていません。")
             # The login listener needs no access to user documents.
-            with tempfile.TemporaryDirectory(prefix=self.scratch_prefix) as directory:
-                server = AppServer(command, directory, self._event,
-                                   lambda message: server.reject(message["id"]), self._disconnected)
-                with self._lock:
-                    self._server = server
-                    if self._cancelled:
-                        return
-                server.start()
-                initialize(server, self.client_info)
-                account = server.request("account/read", {"refreshToken": False}).result(timeout=30)
+            directory = tempfile.mkdtemp(prefix=self.scratch_prefix)
+            server = AppServer(command, directory, self._event,
+                               lambda message: server.reject(message["id"]), self._disconnected)
+            with self._lock:
+                self._server = server
                 if self._cancelled:
                     return
-                if account.get("account") is not None or account.get("requiresOpenaiAuth") is not True:
-                    self._emit("success")
-                    return
-                result = server.request("account/login/start", {"type": "chatgpt"}).result(timeout=30)
-                url = validate_login_url(result["authUrl"])
-                with self._lock:
-                    self._login_id = result["loginId"]
-                    if self._login_id in self._notifications:
-                        self._done.set()
-                self._emit("browser", url=url)
-                if not self._done.wait(300):
-                    raise RpcError("ログインの待ち時間を過ぎました。もう一度お試しください。")
-                if self._cancelled:
-                    return
-                notification = self._notifications.get(self._login_id)
-                if not notification or not notification.get("success"):
-                    raise RpcError((notification or {}).get("error") or self._disconnect_error
-                                   or "ログインできませんでした。もう一度お試しください。")
+            server.start()
+            initialize(server, self.client_info)
+            account = server.request("account/read", {"refreshToken": False}).result(timeout=30)
+            if self._cancelled:
+                return
+            if account.get("account") is not None or account.get("requiresOpenaiAuth") is not True:
                 self._emit("success")
+                return
+            result = server.request("account/login/start", {"type": "chatgpt"}).result(timeout=30)
+            url = validate_login_url(result["authUrl"])
+            with self._lock:
+                self._login_id = result["loginId"]
+                if self._login_id in self._notifications:
+                    self._done.set()
+            self._emit("browser", url=url)
+            if not self._done.wait(300):
+                raise RpcError("ログインの待ち時間を過ぎました。もう一度お試しください。")
+            if self._cancelled:
+                return
+            notification = self._notifications.get(self._login_id)
+            if not notification or not notification.get("success"):
+                raise RpcError((notification or {}).get("error") or self._disconnect_error
+                               or "ログインできませんでした。もう一度お試しください。")
+            self._emit("success")
         except Exception as error:
             if not self._cancelled:
                 self._emit("error", message=str(error))
@@ -115,7 +118,10 @@ class Login:
             try:
                 if server:
                     server.close()
+                if directory is not None:
+                    shutil.rmtree(directory)
             except Exception as error:
+                logging.getLogger(__name__).exception("Codex login cleanup failed for %s", directory)
                 if not self._cancelled:
                     self._emit("error", message=str(error))
             finally:

@@ -1,4 +1,5 @@
 from pathlib import Path
+import shutil
 import sys
 import threading
 import unittest
@@ -53,15 +54,36 @@ class LoginTests(unittest.TestCase):
         self.assertFalse(self.browser.is_set())
         self.assertIn("success", [kind for kind, _ in self.events])
 
+    def test_login_directory_is_removed_after_process_stops(self):
+        original_close = AppServer.close
+        directories = []
+
+        def observe_close(server):
+            directory = Path(server.cwd)
+            self.assertTrue(directory.is_dir())
+            directories.append(directory)
+            original_close(server)
+
+        with patch.object(AppServer, "close", observe_close):
+            self.run_login()
+        self.assertEqual(len(directories), 1)
+        self.assertFalse(directories[0].exists())
+
     def test_cleanup_failure_releases_busy_state(self):
         original_close = AppServer.close
 
+        directories = []
+
         def fail_after_close(server):
+            directories.append(Path(server.cwd))
             original_close(server)
             raise PermissionError("cleanup denied")
 
-        with patch.object(AppServer, "close", fail_after_close):
+        with patch.object(AppServer, "close", fail_after_close), \
+                self.assertLogs("chat_foundation.codex.login", level="ERROR"):
             self.run_login()
+        self.addCleanup(shutil.rmtree, directories[0], ignore_errors=True)
+        self.assertTrue(directories[0].is_dir())
         self.assertFalse(self.login._active)
         self.assertIn(("error", {"message": "cleanup denied"}), self.events)
 

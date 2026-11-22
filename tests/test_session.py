@@ -162,6 +162,38 @@ class SessionTests(unittest.TestCase):
             'mode': 'form', 'serverName': 'browser', 'message': 'Allow browser_click?',
             'requestedSchema': {'type': 'object', 'properties': {}}, **changes}}
 
+    def test_blocked_remembered_reply_does_not_prevent_tab_close(self):
+        session = self.session
+        entered, release, closed = threading.Event(), threading.Event(), threading.Event()
+        server = Mock()
+        session._server = server
+        server.close.side_effect = release.set
+        session._request(0, self.confirmation())
+        self.assertTrue(session.answer('confirm', {'action': 'accept', 'content': {}}, remember=True))
+
+        def blocked_reply(*_):
+            entered.set()
+            release.wait(5)
+
+        def close():
+            session.close()
+            closed.set()
+
+        server.respond.side_effect = blocked_reply
+        reader = threading.Thread(target=session._request, args=(0, self.confirmation('repeat')))
+        closer = threading.Thread(target=close)
+        reader.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            closer.start()
+            self.assertTrue(closed.wait(1))
+            server.close.assert_called_once_with()
+        finally:
+            release.set()
+            reader.join(timeout=2)
+            if closer.ident is not None:
+                closer.join(timeout=2)
+
     def test_remembered_mcp_confirmation_is_exact_and_session_local(self):
         server = self.session._server = Mock()
         self.session._request(0, self.confirmation())

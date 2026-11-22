@@ -355,30 +355,33 @@ class Session:
                 self._emit("error", message=error.get("message", str(error)))
 
     def _request(self, generation, message):
-        if not self._current(generation):
-            return
-        method = message["method"]
+        from ..core.elicitation import confirmation_key
+
+        method, request_id = message["method"], message["id"]
         supported = {
             "item/commandExecution/requestApproval", "item/fileChange/requestApproval",
             "item/tool/requestUserInput", "item/permissions/requestApproval",
             "mcpServer/elicitation/request",
         }
-        if method not in supported:
-            self._server.reject(message["id"])
-            self._emit("error", message=f"未対応の要求を拒否しました: {method}")
-            return
-        from ..core.elicitation import confirmation_key
         with self._lock:
-            if not self._current(generation):
+            server = self._server
+            if not self._current(generation) or server is None:
                 return
             key = confirmation_key(message.get('params', {})) if method == 'mcpServer/elicitation/request' else None
-            if key is not None and key in self._mcp_confirmations:
-                self._server.respond(message['id'], {'action': 'accept', 'content': {}})
+            if method in supported and (key is None or key not in self._mcp_confirmations):
+                self._requests[request_id] = message
+                params = dict(message.get("params", {}))
+                params["item"] = self._items.get(params.get("itemId"), {})
+                self._emit("request", request_id=request_id, method=method, params=params)
                 return
-            self._requests[message["id"]] = message
-        params = dict(message.get("params", {}))
-        params["item"] = self._items.get(params.get("itemId"), {})
-        self._emit("request", request_id=message["id"], method=method, params=params)
+
+        if method in supported:
+            server.respond(request_id, {'action': 'accept', 'content': {}})
+        else:
+            server.reject(request_id)
+            with self._lock:
+                if self._current(generation):
+                    self._emit("error", message=f"未対応の要求を拒否しました: {method}")
 
     def answer(self, request_id, result, remember=False):
         from ..core.elicitation import confirmation_key

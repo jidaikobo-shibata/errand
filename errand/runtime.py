@@ -186,6 +186,7 @@ class RuntimeSetup:
         self._listeners = []
         self._cancel = threading.Event()
         self._active = False
+        self._attempt = 0
         self._closed = False
         self._progress = ('動作環境を確認しています…', None)
 
@@ -208,13 +209,24 @@ class RuntimeSetup:
             if listener in self._listeners:
                 self._listeners.remove(listener)
 
-    def _emit(self, kind, **data):
+    def _emit(self, kind, *, attempt=None, **data):
+        if attempt is None:
+            with self._lock:
+                attempt = self._attempt
+
         def deliver():
             with self._lock:
-                listeners = list(self._listeners) if not self._closed else []
+                if self._closed or attempt != self._attempt:
+                    return False
+                cancelled = self._cancel.is_set()
+                listeners = list(self._listeners)
+            if cancelled and kind == 'progress':
+                return False
+            delivered_kind, delivered_data = ('cancelled', {}) if cancelled and kind in ('ready', 'error') else (kind, data)
             for listener in listeners:
-                listener(kind, data)
+                listener(delivered_kind, delivered_data)
             return False
+
         self.dispatch(deliver)
 
     def _report(self, message, fraction):
@@ -228,9 +240,11 @@ class RuntimeSetup:
             if self._closed or self._active:
                 return False
             self._active = True
+            self._attempt += 1
+            attempt = self._attempt
             self._cancel.clear()
-        self._emit('state', active=True)
-        threading.Thread(target=self._run, name='errand-runtime-setup', daemon=True).start()
+        self._emit('state', active=True, attempt=attempt)
+        threading.Thread(target=self._run, args=(attempt,), name='errand-runtime-setup', daemon=True).start()
         return True
 
     def _probe(self, binary):
@@ -239,7 +253,7 @@ class RuntimeSetup:
         else:
             probe_codex(binary, self._cancel, client_info=self.client_info)
 
-    def _run(self):
+    def _run(self, attempt):
         try:
             from .protocol import find_codex, RpcError
             self._report('動作環境を確認しています…', None)
@@ -266,7 +280,7 @@ class RuntimeSetup:
         finally:
             with self._lock:
                 self._active = False
-            self._emit('state', active=False)
+            self._emit('state', active=False, attempt=attempt)
 
     def cancel(self):
         self._cancel.set()

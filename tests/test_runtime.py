@@ -1,3 +1,4 @@
+from queue import Queue
 import shutil
 import errno
 import hashlib
@@ -183,6 +184,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn('ready', events)
         self.assertNotIn('error', events)
         setup.close()
+
+    def test_cancel_replaces_a_queued_setup_success(self):
+        callbacks = Queue()
+        events = []
+        setup = RuntimeSetup(dispatch=callbacks.put, resolve_codex=lambda: '/existing/codex')
+        setup.subscribe(lambda kind, data: events.append(kind))
+        self.addCleanup(setup.close)
+        with patch('errand.runtime.probe_codex'):
+            self.assertTrue(setup.start())
+            callbacks.get(timeout=3)()  # Active state.
+            callbacks.get(timeout=3)()  # Progress.
+            ready = callbacks.get(timeout=3)
+            setup.cancel()
+            ready()
+            callbacks.get(timeout=3)()  # Finished state.
+        self.assertEqual(events, ['state', 'progress', 'cancelled', 'state'])
 
     def test_failed_probe_shutdown_retains_working_directory(self):
         with patch('errand.protocol.AppServer') as factory, \

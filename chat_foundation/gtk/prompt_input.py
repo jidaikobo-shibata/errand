@@ -213,7 +213,7 @@ class PromptInput:
         return tuple(it.get_offset() for it in buffer.get_selection_bounds())
 
     def deletion_fits(self, buffer, start, end):
-        if start.get_line() == end.get_line():
+        if start.get_line() == end.get_line() and "\u2028" not in buffer.get_text(start, end, True):
             return True
         current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
         result = current[:start.get_offset()] + current[end.get_offset():]

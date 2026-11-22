@@ -8,7 +8,8 @@ PROMPT_LIMIT_MESSAGE = '依頼文は合計10万文字・2,000行、1行あたり
 
 
 def prompt_lines(text):
-    return re.split(r'\r\n|[\r\n\u2029]', text)
+    # Pango displays U+2028 as a line break within a GTK paragraph.
+    return re.split(r'\r\n|[\r\n\u2028\u2029]', text)
 
 
 def fits_prompt(text):

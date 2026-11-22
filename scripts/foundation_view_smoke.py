@@ -58,7 +58,7 @@ def run(_):
         buffer.place_cursor(buffer.get_start_iter())
         view.prompt_input.insert_pasted_prompt('差し替え', old_revision)
         assert buffer.get_char_count() == len('短いお願い')
-        for separator in ('\r', '\r\n', '\u2029'):
+        for separator in ('\r', '\r\n', '\u2028', '\u2029'):
             assert not view.prompt_fits(separator * 2_000)
         buffer.insert_at_cursor('\n' * 2_000)
         assert buffer.get_line_count() == 1
@@ -96,6 +96,11 @@ def run(_):
         buffer.delete_selection(True, True)
         buffer.insert_at_cursor('日')
         assert buffer.get_text(buffer.get_iter_at_offset(4_095), buffer.get_end_iter(), True) == '日'
+        assert view.prompt_fits('a' + '\u2028' * 1_999)
+        separated = 'a' * 4_096 + '\u2028b'
+        buffer.set_text(separated)
+        buffer.delete(buffer.get_iter_at_offset(4_096), buffer.get_iter_at_offset(4_097))
+        assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == separated
         buffer.set_text('a' * 4_096 + '\nb')
         buffer.delete(buffer.get_iter_at_offset(4_096), buffer.get_iter_at_offset(4_097))
         assert buffer.get_line_count() == 2

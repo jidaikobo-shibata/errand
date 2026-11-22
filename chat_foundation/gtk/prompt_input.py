@@ -1,5 +1,5 @@
 """Bounded asynchronous paste for prompt text views."""
-from gi.repository import Gio, GLib
+from gi.repository import Gdk, Gio, GLib, Gtk
 
 from ..core.prompt_limits import MAX_PROMPT_CHARACTERS, fits_prompt
 
@@ -21,6 +21,10 @@ class PromptInput:
         buffer.connect("mark-set", self.mark_changed)
         view.connect("paste-clipboard", self.paste)
         view.connect("unmap", self.cancel)
+        middle_click = Gtk.GestureClick(button=Gdk.BUTTON_MIDDLE)
+        middle_click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        middle_click.connect("pressed", self.paste_primary)
+        view.add_controller(middle_click)
 
     def fits(self, text):
         if fits_prompt(text):
@@ -65,6 +69,23 @@ class PromptInput:
     def paste(self, view):
         # Check before deleting the selection, so a rejected paste keeps the draft.
         view.stop_emission_by_name("paste-clipboard")
+        if view.get_editable():
+            self.read_clipboard(view.get_clipboard())
+
+    def paste_primary(self, gesture, _count, x, y):
+        view = self.view
+        if not view.get_settings().get_property("gtk-enable-primary-paste"):
+            return
+        # Claim before GtkTextView can read the primary clipboard itself.
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+        if not view.get_editable():
+            return
+        view.grab_focus()
+        bx, by = view.window_to_buffer_coords(Gtk.TextWindowType.WIDGET, int(x), int(y))
+        _, location = view.get_iter_at_location(bx, by)
+        self.read_clipboard(view.get_primary_clipboard(), location.get_offset())
+
+    def read_clipboard(self, clipboard, offset=None):
         self.cancel()
         cancel = self.pending = Gio.Cancellable()
         revision = self.revision
@@ -97,7 +118,7 @@ class PromptInput:
                         read_failed()
                     else:
                         self.finish(cancel)
-                        self.insert_pasted_prompt(text, revision)
+                        self.insert_pasted_prompt(text, revision, offset)
             except (GLib.Error, UnicodeError):
                 read_failed()
             self.finish(cancel)
@@ -114,25 +135,29 @@ class PromptInput:
                 read_failed()
                 self.finish(cancel)
 
-        view.get_clipboard().read_async(
+        clipboard.read_async(
             ['text/plain;charset=utf-8', 'UTF8_STRING', 'text/plain'], GLib.PRIORITY_DEFAULT, cancel, stream_ready)
 
-    def insert_pasted_prompt(self, text, revision):
-        if revision != self.revision:
+    def insert_pasted_prompt(self, text, revision, offset=None):
+        if revision != self.revision or not self.view.get_editable():
             return
         if not text:
             return
         buffer = self.view.get_buffer()
         current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
         selection = buffer.get_selection_bounds()
+        if offset is None:
+            offset = buffer.get_iter_at_mark(buffer.get_insert()).get_offset()
+        start = end = offset
         if selection:
-            start, end = (mark.get_offset() for mark in selection)
-        else:
-            start = end = buffer.get_iter_at_mark(buffer.get_insert()).get_offset()
+            left, right = (mark.get_offset() for mark in selection)
+            if left <= offset <= right:
+                start, end = left, right
         if not self.fits(current[:start] + text + current[end:]):
             return
         buffer.begin_user_action()
         try:
+            buffer.select_range(buffer.get_iter_at_offset(start), buffer.get_iter_at_offset(end))
             buffer.delete_selection(True, True)
             buffer.insert_at_cursor(text)
         finally:

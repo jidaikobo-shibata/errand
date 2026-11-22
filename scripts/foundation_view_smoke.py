@@ -107,6 +107,23 @@ def run(_):
         request = view.prompt_input.pending
         buffer.place_cursor(buffer.get_start_iter())
         assert request.is_cancelled() and view.prompt_input.pending is None
+        # Exercise the middle-click handler with the primary clipboard.
+        buffer.set_text('abc')
+        view.input.get_settings().set_property('gtk-enable-primary-paste', True)
+        primary = view.input.get_primary_clipboard()
+        assert primary.set_content(Gdk.ContentProvider.new_for_bytes(
+            'text/plain;charset=utf-8', GLib.Bytes.new(b'X')))
+        rect = view.input.get_iter_location(buffer.get_start_iter())
+        x, y = view.input.buffer_to_window_coords(Gtk.TextWindowType.WIDGET, rect.x, rect.y)
+        gesture = Mock()
+        view.prompt_input.paste_primary(gesture, 1, x, y)
+        gesture.set_state.assert_called_once_with(Gtk.EventSequenceState.CLAIMED)
+        deadline = time.monotonic() + 3
+        while buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) != 'Xabc':
+            if time.monotonic() > deadline:
+                raise AssertionError('Primary clipboard paste missed the click position')
+            GLib.MainContext.default().iteration(False)
+            time.sleep(.001)
         view.event('user', {'text': '依頼'})
         view.event('assistant', {'item_id': 'answer', 'text': '回答'})
         assert '依頼' in view.conversation_text()

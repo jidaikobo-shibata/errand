@@ -616,6 +616,23 @@ class ACPTests(unittest.TestCase):
         self.until(lambda: not session.busy)
         self.assertEqual(events[-1][1]['status'], 'completed')
 
+    def test_summary_reserves_tab_and_ignores_a_second_completion(self):
+        session, events, _ = self.make_session()
+        child = Mock()
+        with patch('chat_foundation.acp.session.Session', return_value=child) as factory:
+            session.summarize('conversation')
+        receive = factory.call_args.args[0]
+        self.assertTrue(session.busy)
+        with self.assertRaisesRegex(RpcError, '実行中'):
+            session.send('next')
+        receive('assistant', {'text': 'summary'})
+        receive('state', {'busy': False, 'status': 'completed'})
+        session.send('next')
+        receive('state', {'busy': False, 'status': 'completed'})
+        self.assertEqual(sum(kind == 'summary' for kind, _ in events), 1)
+        child.close.assert_called_once_with(wait=False)
+        self.until(lambda: not session.busy)
+
     def test_summary_uses_separate_tool_free_launcher_and_no_parent_messages(self):
         session, events, launches = self.make_session()
         session.summarize('conversation')

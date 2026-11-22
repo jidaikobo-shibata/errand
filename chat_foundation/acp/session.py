@@ -572,49 +572,57 @@ class Session:
         self._emit('reset')
 
     def summarize(self, conversation, model=None, effort=None):
-        if self._closed or self._busy or not conversation.strip():
+        if not conversation.strip():
             raise RpcError('会話があり、実行が終わってから要約してください。')
         text, failed = [], []
-        generation = self._generation
 
         def receive(kind, data):
-            if not self._current(generation):
-                return
-            if kind == 'assistant':
-                text[:] = [data['text']]
-            elif kind == 'error' or kind == 'request':
-                failed.append(True)
-                if kind == 'request':
-                    summary.answer(data['request_id'], {'cancel': True})
+            with self._lock:
+                if not self._current(generation) or self._summary is not summary:
+                    return
+                if kind == 'assistant':
+                    text[:] = [data['text']]
+                elif kind in ('error', 'request'):
+                    failed.append(True)
+                elif kind == 'state' and not data['busy']:
+                    self._busy = False
+                    self._summary = None
+                    if data.get('status') == 'completed' and text and not failed:
+                        self._emit('summary', generation, text='以下は前の会話からの引き継ぎです。\n\n' + text[0])
+                    else:
+                        self._emit('error', generation, message='要約を作成できませんでした。')
+                    self._emit('state', generation, busy=False, message='入力を待っています。')
+
+            if kind == 'request':
+                summary.answer(data['request_id'], {'cancel': True})
             elif kind == 'state' and not data['busy']:
-                if data.get('status') == 'completed' and text and not failed:
-                    self._emit('summary', generation, text='以下は前の会話からの引き継ぎです。\n\n' + text[0])
-                else:
-                    self._emit('error', generation, message='要約を作成できませんでした。')
-                self._busy = False
-                self._summary = None
                 summary.close(wait=False)
-                self._emit('state', generation, busy=False, message='入力を待っています。')
 
         def launch(directory, instructions):
             return self.launch(directory, instructions, summary=True)
 
-        summary = Session(receive, dispatch=self.dispatch, launch=launch,
-                          instructions=self.summary_instructions, summary_instructions=self.summary_instructions,
-                          assistant_name=self.assistant_name, default_model=self.default_model,
-                          process_factory=self.process_factory, required_mode=self.required_mode,
-                          file_uri=self.file_uri, mode_notice_filter=self.mode_notice_filter)
-        summary._models = self._models
-        self._summary = summary
-        self._busy = True
-        self._emit('state', busy=True, message='引き継ぎ用の要約を作成中…')
+        with self._lock:
+            if self._closed or self._busy:
+                raise RpcError('会話があり、実行が終わってから要約してください。')
+            generation = self._generation
+            summary = Session(receive, dispatch=self.dispatch, launch=launch,
+                              instructions=self.summary_instructions, summary_instructions=self.summary_instructions,
+                              assistant_name=self.assistant_name, default_model=self.default_model,
+                              process_factory=self.process_factory, required_mode=self.required_mode,
+                              file_uri=self.file_uri, mode_notice_filter=self.mode_notice_filter)
+            summary._models = self._models
+            self._summary = summary
+            self._busy = True
+            self._emit('state', busy=True, message='引き継ぎ用の要約を作成中…')
         try:
             summary.send('次の会話を要約してください。\n\n' + conversation, model, effort)
         except Exception:
-            self._summary = None
-            self._busy = False
+            with self._lock:
+                if self._current(generation) and self._summary is summary:
+                    self._summary = None
+                    self._busy = False
+                    self._emit('state', generation, busy=False, message='要約を開始できませんでした。')
             summary.close(wait=False)
-            self._emit('state', busy=False, message='要約を開始できませんでした。')
             raise
 
     @staticmethod

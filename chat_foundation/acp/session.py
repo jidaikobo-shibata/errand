@@ -83,7 +83,7 @@ class Session:
         summary_token = self._summary_result_token if kind == "summary" else None
 
         def deliver():
-            current = generation == self._generation
+            current = kind == "models" or generation == self._generation
             if summary_token is not None:
                 current = summary_token is self._summary_result_token
             if not self._closed and current:

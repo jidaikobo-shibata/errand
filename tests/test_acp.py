@@ -663,6 +663,21 @@ class ACPTests(unittest.TestCase):
         self.assertEqual(len(launches), 2)
         self.assertIsNot(session._server, original)
 
+    def test_queued_model_list_survives_disconnect(self):
+        session, events, _ = self.make_session()
+        events.clear()
+        deliveries = []
+        session.dispatch = deliveries.append
+        self.assertTrue(session.load_models())
+        self.until(lambda: not session._loading_models)
+        session._disconnected(session._generation)
+
+        for deliver in deliveries:
+            deliver()
+        models = [data for kind, data in events if kind == 'models']
+        self.assertEqual(len(models), 1)
+        self.assertEqual(models[0]['default_model'], session.default_model)
+
     def test_summary_reserves_tab_and_ignores_a_second_completion(self):
         session, events, _ = self.make_session()
         child = Mock()

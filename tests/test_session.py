@@ -111,6 +111,38 @@ class SessionTests(unittest.TestCase):
             finally:
                 release.set()
 
+    def test_interrupt_stops_initialization_when_both_workers_are_occupied(self):
+        session = self.session
+        loading, release_models, initializing, release_init = (threading.Event() for _ in range(4))
+        server = Mock()
+        server.close.side_effect = release_init.set
+
+        def load_models():
+            loading.set()
+            release_models.wait(3)
+
+        def initialize(*args, **kwargs):
+            initializing.set()
+            release_init.wait(3)
+            raise OSError("connection closed")
+
+        with patch('chat_foundation.codex.session.AppServer', return_value=server), \
+                patch.object(session, '_load_models', side_effect=load_models), \
+                patch.object(session, '_initialize', side_effect=initialize):
+            try:
+                self.assertTrue(session.load_models())
+                self.assertTrue(loading.wait(1))
+                session.send('test')
+                self.assertTrue(initializing.wait(1))
+                session.interrupt()
+                self.assertTrue(release_init.wait(1))
+                self.finished()
+                self.assertFalse(release_models.is_set())
+                server.close.assert_called_once_with()
+            finally:
+                release_models.set()
+                release_init.set()
+
     def test_early_interrupt_waits_for_confirmed_turn_id(self):
         session = self.session
         server = Mock()

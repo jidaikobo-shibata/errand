@@ -522,7 +522,7 @@ class Session:
                 generation, submission_id = self._generation, self._submission_id
                 self._emit("state", busy=True, message="中断しています…")
                 if self._current(generation):
-                    self._pool.submit(self._interrupt, generation, submission_id)
+                    self._background_cleanup(lambda: self._interrupt(generation, submission_id))
                 return
         summary.interrupt()
 

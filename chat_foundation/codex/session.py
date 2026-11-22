@@ -48,6 +48,7 @@ class Session:
         self._turn_id = None
         self._starting_turn = False
         self._early_completions = {}
+        self._early_requests = []
         self._submission_id = 0
         self._busy = False
         self._interrupt_requested = False
@@ -295,6 +296,7 @@ class Session:
                 self._starting_turn = False
                 completion = self._early_completions.get(turn.get("id"))
                 self._early_completions.clear()
+                early_requests, self._early_requests = self._early_requests, []
                 self._emit("submitted", text=text)
                 if completion is not None or turn.get("status") in {"completed", "failed", "interrupted"}:
                     self._finish_turn(completion if completion is not None else turn)
@@ -302,6 +304,8 @@ class Session:
                     self._turn_id = turn["id"]
                     self._emit("state", busy=True, message="実行中…")
                 interrupt = self._busy and self._interrupt_requested
+            for request in early_requests:
+                self._request(generation, request)
             if interrupt:
                 self._interrupt(generation, submission_id)
         except Exception as error:
@@ -314,6 +318,7 @@ class Session:
                 self._thread_id = self._turn_id = None
                 self._starting_turn = False
                 self._early_completions.clear()
+                self._early_requests.clear()
                 self._requests.clear()
                 self._items.clear()
                 self._mcp_confirmations.clear()
@@ -335,15 +340,7 @@ class Session:
             method, params = message.get("method"), message.get("params", {})
             if params.get("threadId") and self._thread_id and params["threadId"] != self._thread_id:
                 return
-            if method == "turn/started":
-                turn_id = params["turn"]["id"]
-                if (not self._busy or (self._turn_id is None and not self._starting_turn)
-                        or (self._turn_id is not None and turn_id != self._turn_id)):
-                    return
-                self._turn_id = turn_id
-                if self._interrupt_requested:
-                    self._pool.submit(self._interrupt, generation, self._submission_id)
-            elif method == "item/agentMessage/delta":
+            if method == "item/agentMessage/delta":
                 self._emit("delta", item_id=params["itemId"], text=params.get("delta", ""))
             elif method in {"item/started", "item/completed"}:
                 item = params.get("item", {})
@@ -393,20 +390,30 @@ class Session:
             server = self._server
             if not self._current(generation) or server is None:
                 return
-            key = confirmation_key(message.get('params', {})) if method == 'mcpServer/elicitation/request' else None
-            if method in supported and (key is None or key not in self._mcp_confirmations):
-                self._requests[request_id] = message
-                params = dict(message.get("params", {}))
-                params["item"] = self._items.get(params.get("itemId"), {})
-                self._emit("request", request_id=request_id, method=method, params=params)
+            params = dict(message.get("params") or {})
+            thread_id, turn_id = params.get("threadId"), params.get("turnId")
+            wrong_thread = thread_id is not None and thread_id != self._thread_id
+            if method in supported and not wrong_thread and turn_id is not None and self._starting_turn:
+                self._early_requests.append(message)
                 return
+            wrong_turn = turn_id is not None and (not self._busy or turn_id != self._turn_id)
+            if method in supported and not (wrong_thread or wrong_turn):
+                key = confirmation_key(params) if method == "mcpServer/elicitation/request" else None
+                if key is None or key not in self._mcp_confirmations:
+                    self._requests[request_id] = message
+                    params["item"] = self._items.get(params.get("itemId"), {})
+                    self._emit("request", request_id=request_id, method=method, params=params)
+                    return
+                accepted = True
+            else:
+                accepted = False
 
-        if method in supported:
+        if accepted:
             server.respond(request_id, {'action': 'accept', 'content': {}})
         else:
             server.reject(request_id)
             with self._lock:
-                if self._current(generation):
+                if self._current(generation) and method not in supported:
                     self._emit("error", message=f"未対応の要求を拒否しました: {method}")
 
     def answer(self, request_id, result, remember=False):
@@ -506,6 +513,7 @@ class Session:
             self._busy = False
             self._starting_turn = False
             self._early_completions.clear()
+            self._early_requests.clear()
             self._thread_id = self._turn_id = None
             self._requests.clear()
             self._items.clear()

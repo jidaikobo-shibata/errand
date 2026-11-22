@@ -62,6 +62,65 @@ class SessionTests(unittest.TestCase):
         session._event(session._generation, previous_start)
         self.assertIsNone(session._turn_id)
 
+    def test_early_interrupt_waits_for_confirmed_turn_id(self):
+        session = self.session
+        server = Mock()
+        session._server, session._thread_id = server, "thread"
+        starting, release = threading.Event(), threading.Event()
+
+        def request(method, params):
+            result = Future()
+            if method == "turn/start":
+                starting.set()
+                release.wait(3)
+                result.set_result({"turn": {"id": "new", "status": "inProgress"}})
+            else:
+                session._event(session._generation, {"method": "turn/completed", "params": {
+                    "turn": {"id": params["turnId"], "status": "interrupted"}}})
+                result.set_result({})
+            return result
+
+        server.request.side_effect = request
+        try:
+            session.send("next")
+            self.assertTrue(starting.wait(1))
+            session.interrupt()
+            session._event(session._generation, {"method": "turn/started", "params": {"turn": {"id": "old"}}})
+            self.assertIsNone(session._turn_id)
+            release.set()
+            self.finished()
+            server.request.assert_called_with("turn/interrupt", {"threadId": "thread", "turnId": "new"})
+        finally:
+            release.set()
+
+    def test_scoped_approvals_wait_for_turn_and_reject_stale_ids(self):
+        session = self.session
+        server = Mock()
+        session._server, session._thread_id = server, "thread"
+
+        def approval(request_id, turn_id, thread_id="thread"):
+            session._request(session._generation, {"id": request_id,
+                "method": "item/commandExecution/requestApproval",
+                "params": {"turnId": turn_id, "threadId": thread_id}})
+
+        def start(*_):
+            approval("old", "old")
+            approval("new", "new")
+            approval("other-thread", "new", "other")
+            self.assertFalse(any(kind == "request" for kind, _ in self.events))
+            result = Future()
+            result.set_result({"turn": {"id": "new", "status": "inProgress"}})
+            return result
+
+        server.request.side_effect = start
+        session.send("next")
+        self.wait(lambda: any(kind == "request" for kind, _ in self.events))
+        approval("late", "old")
+        shown = [data["request_id"] for kind, data in self.events if kind == "request"]
+        self.assertEqual(shown, ["new"])
+        self.assertEqual([call.args[0] for call in server.reject.call_args_list],
+                         ["other-thread", "old", "late"])
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()
@@ -286,7 +345,7 @@ class SessionTests(unittest.TestCase):
         server = self.session._server = Mock()
         self.session._request(0, self.confirmation())
         self.assertTrue(self.session.answer('confirm', {'action': 'accept', 'content': {}}, remember=True))
-        self.session._request(0, self.confirmation('repeat', turnId='next'))
+        self.session._request(0, self.confirmation('repeat'))
         server.respond.assert_called_with('repeat', {'action': 'accept', 'content': {}})
         self.assertNotIn('repeat', self.session._requests)
         for request in (self.confirmation('other-server', serverName='other'),

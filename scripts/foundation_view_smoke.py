@@ -50,13 +50,19 @@ def run(_):
         buffer.select_range(buffer.get_start_iter(), buffer.get_end_iter())
         clipboard = Mock()
         clipboard.read_text_finish.return_value = '長' * 1_820_000
-        view.prompt_clipboard_ready(clipboard, None)
+        view.prompt_clipboard_ready(clipboard, None, view._prompt_revision)
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == '依頼'
         assert buffer.get_has_selection()
         assert 'ファイル' in view.status.get_text()
         clipboard.read_text_finish.return_value = '短いお願い'
-        view.prompt_clipboard_ready(clipboard, None)
+        view.prompt_clipboard_ready(clipboard, None, view._prompt_revision)
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == '短いお願い'
+        old_revision = view._prompt_revision
+        buffer.place_cursor(buffer.get_start_iter())
+        view.prompt_clipboard_ready(clipboard, None, old_revision)
+        assert buffer.get_char_count() == len('短いお願い')
+        for separator in ('\r', '\r\n', '\u2029'):
+            assert not view.prompt_fits(separator * 2_000)
         buffer.insert_at_cursor('\n' * 2_000)
         assert buffer.get_line_count() == 1
         buffer.set_text('a' * 100_000)

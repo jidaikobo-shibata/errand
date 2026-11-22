@@ -85,6 +85,11 @@ def run(_):
         view._follow_bottom = True
         view.history_keys.emit('key-pressed', Gdk.KEY_Left, 0, Gdk.ModifierType(0))
         assert view._follow_bottom  # Editing the prompt does not stop streaming.
+        view.history_keys.emit('key-pressed', Gdk.KEY_Tab, 0, Gdk.ModifierType(0))
+        window.set_focus(view.send_button if view.send_button.get_sensitive() else view.model_button)
+        assert view._follow_bottom  # Tab outside the history preserves streaming.
+        window.set_focus(first)
+        assert not view._follow_bottom  # Entering the history stops streaming follow.
         print('PASS: pointer focus/selection/link stability, pending scroll and keyboard scrolling')
     except Exception as error:
         errors.append(error)

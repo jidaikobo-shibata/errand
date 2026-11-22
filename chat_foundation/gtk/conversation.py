@@ -6,6 +6,7 @@ The view never imports a product or creates a Codex implementation itself.
 """
 import json
 import random
+import re
 import sys
 import time
 from pathlib import Path
@@ -67,6 +68,7 @@ class Conversation(Gtk.Box):
         self.pending_submission = None
         self.prompt_history = []
         self._prompt_history_index = None
+        self._prompt_revision = 0
         self._recalling_prompt = False
         self.session: ConversationController = app.services.conversation(
             self.event, dispatch=GLib.idle_add, codex=codex, command=app.command)
@@ -160,6 +162,9 @@ class Conversation(Gtk.Box):
         self.history_keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         self.history_keys.connect("key-pressed", self.history_key_pressed)
         self.add_controller(self.history_keys)
+        history_focus = Gtk.EventControllerFocus()
+        history_focus.connect("enter", self.history_focus_entered)
+        self.history.add_controller(history_focus)
         body.append(self.scroll)
         self.backend_label = status_label(self.backend_notice)
         self.backend_label.set_visible(bool(self.backend_notice))
@@ -466,6 +471,7 @@ class Conversation(Gtk.Box):
             self.input.grab_focus()
 
     def prompt_edited(self, *_):
+        self._prompt_revision += 1
         if not self._recalling_prompt:
             self._prompt_history_index = None
 
@@ -484,7 +490,7 @@ class Conversation(Gtk.Box):
         return False
 
     def prompt_fits(self, text):
-        if len(text) <= MAX_PROMPT_CHARACTERS and text.count('\n') < MAX_PROMPT_LINES:
+        if len(text) <= MAX_PROMPT_CHARACTERS and len(re.findall(r'\r\n|[\r\n\u2029]', text)) < MAX_PROMPT_LINES:
             return True
         if getattr(self.session, 'supports_files', True) is False:
             self.status.set_text('入力できるのは10万文字・2,000行までです。長い文章は分割して送信してください。')
@@ -498,16 +504,17 @@ class Conversation(Gtk.Box):
     def check_prompt_insertion(self, buffer, location, text, length):
         # insert-text runs before GTK inserts or lays out the new text.
         current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-        if not self.prompt_fits(current + text):
+        offset = location.get_offset()
+        if not self.prompt_fits(current[:offset] + text + current[offset:]):
             buffer.stop_emission_by_name("insert-text")
 
     def paste_prompt(self, view):
         # Check before deleting the selection, so a rejected paste keeps the draft.
         view.stop_emission_by_name("paste-clipboard")
-        view.get_clipboard().read_text_async(None, self.prompt_clipboard_ready)
+        view.get_clipboard().read_text_async(None, self.prompt_clipboard_ready, self._prompt_revision)
 
-    def prompt_clipboard_ready(self, clipboard, result):
-        if self.closed:
+    def prompt_clipboard_ready(self, clipboard, result, revision):
+        if self.closed or revision != self._prompt_revision:
             return
         try:
             text = clipboard.read_text_finish(result)
@@ -520,9 +527,10 @@ class Conversation(Gtk.Box):
         current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
         selection = buffer.get_selection_bounds()
         if selection:
-            start, end = selection
-            current = current[:start.get_offset()] + current[end.get_offset():]
-        if not self.prompt_fits(current + text):
+            start, end = (mark.get_offset() for mark in selection)
+        else:
+            start = end = buffer.get_iter_at_mark(buffer.get_insert()).get_offset()
+        if not self.prompt_fits(current[:start] + text + current[end:]):
             return
         buffer.begin_user_action()
         try:
@@ -971,10 +979,15 @@ class Conversation(Gtk.Box):
                 Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Left, Gdk.KEY_Right,
                 Gdk.KEY_Home, Gdk.KEY_End, Gdk.KEY_Page_Up, Gdk.KEY_Page_Down)):
             self.history_viewport.set_scroll_to_focus(True)
+            if in_history:
+                self.history_focus_entered(None)
+        return False
+
+    def history_focus_entered(self, _controller):
+        if self.history_viewport.get_scroll_to_focus():
             self._follow_bottom = False
             self._navigation_index = None
             self.update_navigation()
-        return False
 
     def queue_scroll_bottom(self):
         if (self._follow_bottom or self._scroll_layout) and self._scroll_idle is None:

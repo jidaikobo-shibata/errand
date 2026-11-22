@@ -459,6 +459,13 @@ class SessionTests(unittest.TestCase):
             deliver()
         self.assertEqual(sum(kind == "summary" for kind, _ in self.events), 1)
 
+    def test_detached_source_stop_error_preserves_summary(self):
+        session = self.session
+        with patch.object(session, "_stop_server", return_value=False):
+            session._stop_detached_server(Mock())
+        error = next(data for kind, data in self.events if kind == "error")
+        self.assertTrue(error["preserve_summary"])
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

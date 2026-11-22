@@ -595,7 +595,7 @@ class Session:
 
     def _stop_detached_server(self, server):
         if not self._stop_server(server):
-            self._emit("error", message=STOP_FAILED)
+            self._emit("error", message=STOP_FAILED, preserve_summary=True)
 
     @staticmethod
     def _background_cleanup(callback):

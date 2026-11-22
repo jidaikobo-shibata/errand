@@ -539,7 +539,7 @@ class Session:
                 self._connection_stop = None
                 completion = self._take_deferred_finish(turn_id)
             if failed:
-                self._emit('error', message=STOP_FAILED)
+                self._emit('error', message=STOP_FAILED, preserve_summary=True)
             if completion is not None:
                 self._finish(*completion)
 

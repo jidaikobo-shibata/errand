@@ -317,7 +317,7 @@ class Session:
                 self._interrupt(generation, submission_id)
         except Exception as error:
             with self._lock:
-                if not self._current(generation):
+                if not self._current(generation) or submission_id != self._submission_id:
                     return
                 failed, self._server = self._server, None
                 if failed:

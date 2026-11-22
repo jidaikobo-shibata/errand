@@ -196,6 +196,31 @@ class SessionTests(unittest.TestCase):
                 self.assertFalse(any(kind == "request" for kind, _ in self.events))
                 server.reject.assert_not_called()
 
+    def test_failed_late_rejection_does_not_disconnect_next_submission(self):
+        session = self.session
+        server = Mock()
+        session._server, session._thread_id, session._busy = server, "thread", True
+
+        def start(*_):
+            session._request(0, {"id": "approval", "method": "item/commandExecution/requestApproval",
+                                 "params": {"threadId": "thread", "turnId": "old"}})
+            response = Future()
+            response.set_result({"turn": {"id": "old", "status": "completed"}})
+            return response
+
+        def reject(*_):
+            session.send("next")
+            raise OSError("late reply failed")
+
+        server.request.side_effect = start
+        server.reject.side_effect = reject
+        with patch.object(session._pool, "submit") as submit:
+            session._send(0, "first")
+        submit.assert_called_once()
+        self.assertIs(session._server, server)
+        self.assertTrue(session.busy)
+        server.close.assert_not_called()
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

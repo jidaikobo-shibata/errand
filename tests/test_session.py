@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import shutil
 import sys
 import threading
 import time
@@ -13,6 +14,55 @@ from chat_foundation.codex.session import Session as SharedSession
 ROOT = Path(__file__).resolve().parent.parent
 
 class SessionTests(unittest.TestCase):
+    def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
+        session = self.session
+        server = Mock()
+        server.request.side_effect = OSError("request failed")
+        server.close.side_effect = [TimeoutError("stop timed out"), None]
+        session._server = server
+        scratch = Path(session._scratch)
+        with self.assertLogs("chat_foundation.codex.session", level="ERROR"):
+            session.send("test")
+            self.finished()
+        self.assertFalse(session.busy)
+        self.assertTrue(any(kind == "error" and "停止を確認できません" in data["message"]
+                            for kind, data in self.events))
+        with self.assertRaisesRegex(RpcError, "停止を確認できません"):
+            session.send("next")
+        self.assertTrue(scratch.exists())
+        session.close()
+        self.assertEqual(server.close.call_count, 2)
+        self.assertFalse(scratch.exists())
+
+    def test_failed_catalogue_stop_clears_loading_and_retries_on_close(self):
+        session = self.session
+        server = Mock()
+        server.close.side_effect = [TimeoutError("stop timed out"), None]
+        with patch("chat_foundation.codex.session.AppServer", return_value=server), \
+                patch.object(session, "_initialize", side_effect=OSError("initialize failed")), \
+                self.assertLogs("chat_foundation.codex.session", level="ERROR"):
+            self.assertTrue(session.load_models())
+            self.wait(lambda: any(kind == "models_state" and not data["loading"]
+                                  for kind, data in self.events))
+        self.assertFalse(session._loading_models)
+        self.assertTrue(any(kind == "models_error" and "停止を確認できません" in data["message"]
+                            for kind, data in self.events))
+        session.close()
+        self.assertEqual(server.close.call_count, 2)
+
+    def test_close_stops_catalogue_and_keeps_directory_if_cli_still_fails(self):
+        session = self.session
+        server, catalogue = Mock(), Mock()
+        server.close.side_effect = TimeoutError("stop timed out")
+        session._server, session._catalogue_server = server, catalogue
+        scratch = Path(session._scratch)
+        self.addCleanup(shutil.rmtree, scratch, ignore_errors=True)
+        with self.assertLogs("chat_foundation.codex.session", level="ERROR"):
+            session.close()
+        self.assertEqual(server.close.call_count, 2)
+        catalogue.close.assert_called_once_with()
+        self.assertTrue(scratch.is_dir())
+
     def test_delayed_interrupt_does_not_cancel_the_next_submission(self):
         entered, release, done = threading.Event(), threading.Event(), threading.Event()
         original = self.session._interrupt
@@ -454,7 +504,7 @@ class SessionTests(unittest.TestCase):
         self.events.clear()
         self.session.send("/tmp/output.pdf を作成して")
         self.finished()
-        self.assertEqual(self.session._server.cwd, self.session._scratch.name)
+        self.assertEqual(self.session._server.cwd, self.session._scratch)
 
     def test_unknown_request_is_rejected(self):
         self.session.send("unknown")

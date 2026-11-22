@@ -1,6 +1,8 @@
 """Product-independent Codex conversation controller with read-only defaults."""
 
 from concurrent.futures import ThreadPoolExecutor
+import logging
+import shutil
 import tempfile
 import threading
 import time
@@ -14,6 +16,9 @@ class LoginRequired(RpcError):
 
 
 LOGIN_GUIDANCE = "ChatGPTにログインして使い始めてください。「ChatGPTにログイン」を押すとブラウザが開きます。"
+
+
+STOP_FAILED = "前のCodex CLIの停止を確認できませんでした。このタブを閉じてください。"
 
 
 class Session:
@@ -33,6 +38,9 @@ class Session:
         self._summary = None
         self._pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="errand")
         self._lock = threading.RLock()
+        self._stop_changed = threading.Condition(self._lock)
+        self._stopping_servers = set()
+        self._failed_servers = set()
         self._generation = 0
         self._closed = False
         self._server = None
@@ -50,7 +58,7 @@ class Session:
         self._requests = {}
         self._mcp_confirmations = set()
         self._items = {}
-        self._scratch = tempfile.TemporaryDirectory(prefix=scratch_prefix)
+        self._scratch = tempfile.mkdtemp(prefix=scratch_prefix)
 
     @property
     def busy(self):
@@ -71,9 +79,13 @@ class Session:
         self.dispatch(deliver)
 
     def load_models(self):
-        if self._closed or self._loading_models:
-            return False
-        self._loading_models = True
+        with self._lock:
+            if self._closed or self._loading_models:
+                return False
+            if self._failed_servers:
+                self._emit("models_error", message=STOP_FAILED)
+                return False
+            self._loading_models = True
         self._emit("models_state", loading=True)
         self._pool.submit(self._load_models)
         return True
@@ -82,8 +94,9 @@ class Session:
         server = None
         initialized = False
         try:
+            self._wait_for_server_stops()
             command = self._server_command()
-            server = AppServer(command, self._scratch.name, lambda _: None,
+            server = AppServer(command, self._scratch, lambda _: None,
                                lambda message: server.reject(message["id"]), lambda _: None)
             with self._lock:
                 if self._closed:
@@ -98,7 +111,7 @@ class Session:
             # Resolve Codex's actual defaults, including profiles/new-thread rules,
             # without sending a prompt or creating a persistent conversation.
             defaults = server.request("thread/start", {
-                "cwd": self._scratch.name, "sandbox": "read-only",
+                "cwd": self._scratch, "sandbox": "read-only",
                 "approvalPolicy": "on-request", "approvalsReviewer": "user",
                 "ephemeral": True,
             }).result(timeout=60)
@@ -144,11 +157,13 @@ class Session:
                 self._emit("models_error", message=str(error), login_required=isinstance(error, LoginRequired),
                            setup_required=isinstance(error, CodexMissing) or not initialized)
         finally:
-            if server:
-                server.close()
             with self._lock:
-                if self._catalogue_server is server:
+                owned = server is not None and self._catalogue_server is server
+                if owned:
                     self._catalogue_server = None
+                    self._stopping_servers.add(server)
+            if owned and not self._stop_server(server):
+                self._emit("models_error", message=STOP_FAILED)
             self._loading_models = False
             self._emit("models_state", loading=False)
 
@@ -181,6 +196,10 @@ class Session:
         elif effort is not None:
             raise RpcError("推論の強さを指定する場合はモデルを選んでください。")
         with self._lock:
+            if self._closed:
+                raise RpcError("この会話は終了しています。")
+            if self._failed_servers:
+                raise RpcError(STOP_FAILED)
             self._submission_id += 1
             self._model, self._effort = model, effort
             self._busy = True
@@ -204,8 +223,9 @@ class Session:
         submission_id = self._submission_id if submission_id is None else submission_id
         try:
             if not self._server:
+                self._wait_for_server_stops()
                 command = self._server_command()
-                cwd = self._scratch.name
+                cwd = self._scratch
                 server = AppServer(
                     command, cwd,
                     lambda m: self._event(generation, m),
@@ -274,18 +294,22 @@ class Session:
         except Exception as error:
             if self._current(generation):
                 with self._lock:
+                    if not self._current(generation):
+                        return
                     failed, self._server = self._server, None
+                    if failed:
+                        self._stopping_servers.add(failed)
                     self._thread_id = self._turn_id = None
                     self._requests.clear()
                     self._items.clear()
                     self._mcp_confirmations.clear()
                     self._generation += 1
-                if failed:
-                    failed.close()
+                stopped = not failed or self._stop_server(failed)
                 self._busy = False
                 self._emit("requests_clear")
-                self._emit("error", message=str(error))
-                self._emit("state", busy=False, message="接続を破棄しました。次の送信で新しい会話として再接続します。")
+                self._emit("error", message=str(error) if stopped else STOP_FAILED)
+                self._emit("state", busy=False, status="failed", message=(
+                    "接続を破棄しました。次の送信で新しい会話として再接続します。" if stopped else STOP_FAILED))
 
     def _event(self, generation, message):
         with self._lock:
@@ -408,6 +432,9 @@ class Session:
             if not self._current(generation):
                 return
             old, self._server = self._server, None
+            if old:
+                self._stopping_servers.add(old)
+                self._background_cleanup(lambda: self._stop_detached_server(old))
             summary, self._summary = self._summary, None
             self._generation += 1
             self._busy = False
@@ -418,10 +445,37 @@ class Session:
             self._emit("requests_clear")
             self._emit("error", message=error)
             self._emit("state", busy=False, message="接続が終了しました。次の送信で新しい会話として再接続します。")
-        if old:
-            self._background_cleanup(old.close)
         if summary:
             summary.close(wait=False)
+
+    def _wait_for_server_stops(self):
+        with self._stop_changed:
+            self._stop_changed.wait_for(lambda: self._closed or not self._stopping_servers)
+            if self._closed:
+                raise RpcError("この会話は終了しています。")
+            if self._failed_servers:
+                raise RpcError(STOP_FAILED)
+
+    def _stop_server(self, server):
+        stopped = False
+        try:
+            server.close()
+            stopped = True
+        except Exception:
+            logging.getLogger(__name__).exception("Codex CLI shutdown failed")
+        finally:
+            with self._stop_changed:
+                if stopped:
+                    self._failed_servers.discard(server)
+                else:
+                    self._failed_servers.add(server)
+                self._stopping_servers.discard(server)
+                self._stop_changed.notify_all()
+        return stopped
+
+    def _stop_detached_server(self, server):
+        if not self._stop_server(server):
+            self._emit("error", message=STOP_FAILED)
 
     @staticmethod
     def _background_cleanup(callback):
@@ -484,13 +538,15 @@ class Session:
         with self._lock:
             self._generation += 1
             old, self._server = self._server, None
+            if old:
+                self._stopping_servers.add(old)
             self._thread_id = self._turn_id = None
             self._model = self._effort = None
             self._requests.clear()
             self._items.clear()
             self._mcp_confirmations.clear()
         if old:
-            self._background_cleanup(old.close)
+            self._background_cleanup(lambda: self._stop_detached_server(old))
         self._emit("reset")
 
     def close(self, wait=True):
@@ -498,21 +554,31 @@ class Session:
             if self._closed:
                 return
             self._closed = True
+            self._stop_changed.notify_all()
             self._mcp_confirmations.clear()
             self._generation += 1
             server, self._server = self._server, None
             catalogue, self._catalogue_server = self._catalogue_server, None
             summary, self._summary = self._summary, None
         def cleanup():
-            try:
-                if summary:
+            if summary:
+                try:
                     summary.close()
-                if server:
-                    server.close()
-                if catalogue:
-                    catalogue.close()
-            finally:
-                self._scratch.cleanup()
+                except Exception:
+                    logging.getLogger(__name__).exception("Codex summary shutdown failed")
+            for process in (server, catalogue):
+                if process:
+                    self._stop_server(process)
+            with self._stop_changed:
+                self._stop_changed.wait_for(lambda: not self._stopping_servers)
+                failed = tuple(self._failed_servers)
+            for process in failed:
+                self._stop_server(process)
+            if self._failed_servers:
+                logging.getLogger(__name__).error("Retaining Codex working directory %s", self._scratch)
+                return
+            shutil.rmtree(self._scratch)
+
         if wait:
             cleanup()
         else:

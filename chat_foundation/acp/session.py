@@ -550,7 +550,9 @@ class Session:
     def _disconnected(self, generation):
         # Pending requests fail on the reader thread; the waiting worker owns cleanup.
         with self._lock:
-            if not self._current(generation) or self._busy or self._loading_models or not self._server:
+            summarizing = self._summary is not None
+            if (not self._current(generation) or (self._busy and not summarizing)
+                    or self._loading_models or not self._server):
                 return
             old = self._detach_connection()
             self._generation += 1
@@ -558,7 +560,8 @@ class Session:
         self._background_cleanup(lambda: self._stop_connection(old))
         self._emit('error', generation,
                    message=f'{self.assistant_name}との接続が切れました。次の送信で新しい会話を開始します。')
-        self._emit('state', generation, busy=False, message='再接続を待っています。', status='failed')
+        if not summarizing:
+            self._emit('state', generation, busy=False, message='再接続を待っています。', status='failed')
 
     def reset(self):
         with self._lock:
@@ -579,7 +582,7 @@ class Session:
 
         def receive(kind, data):
             with self._lock:
-                if not self._current(generation) or self._summary is not summary:
+                if self._closed or self._summary is not summary:
                     return
                 if kind == 'assistant':
                     text[:] = [data['text']]
@@ -589,10 +592,10 @@ class Session:
                     self._busy = False
                     self._summary = None
                     if data.get('status') == 'completed' and text and not failed:
-                        self._emit('summary', generation, text='以下は前の会話からの引き継ぎです。\n\n' + text[0])
+                        self._emit('summary', text='以下は前の会話からの引き継ぎです。\n\n' + text[0])
                     else:
-                        self._emit('error', generation, message='要約を作成できませんでした。')
-                    self._emit('state', generation, busy=False, message='入力を待っています。')
+                        self._emit('error', message='要約を作成できませんでした。')
+                    self._emit('state', busy=False, message='入力を待っています。')
 
             if kind == 'request':
                 summary.answer(data['request_id'], {'cancel': True})
@@ -605,7 +608,6 @@ class Session:
         with self._lock:
             if self._closed or self._busy:
                 raise RpcError('会話があり、実行が終わってから要約してください。')
-            generation = self._generation
             summary = Session(receive, dispatch=self.dispatch, launch=launch,
                               instructions=self.summary_instructions, summary_instructions=self.summary_instructions,
                               assistant_name=self.assistant_name, default_model=self.default_model,
@@ -617,10 +619,10 @@ class Session:
             try:
                 summary.send('次の会話を要約してください。\n\n' + conversation, model, effort)
             except Exception:
-                if self._current(generation) and self._summary is summary:
+                if not self._closed and self._summary is summary:
                     self._summary = None
                     self._busy = False
-                    self._emit('state', generation, busy=False, message='要約を開始できませんでした。')
+                    self._emit('state', busy=False, message='要約を開始できませんでした。')
                 summary.close(wait=False)
                 raise
             if self._summary is summary:

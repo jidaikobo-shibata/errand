@@ -616,6 +616,27 @@ class ACPTests(unittest.TestCase):
         self.until(lambda: not session.busy)
         self.assertEqual(events[-1][1]['status'], 'completed')
 
+    def test_source_disconnect_during_summary_allows_first_send_to_reconnect(self):
+        session, events, launches = self.make_session()
+        original = session._server
+        child = Mock()
+        with patch('chat_foundation.acp.session.Session', return_value=child) as factory:
+            session.summarize('conversation')
+        receive = factory.call_args.args[0]
+
+        session._disconnected(session._generation)
+        self.assertTrue(session.busy)
+        self.assertIsNone(session._server)
+        child.close.assert_not_called()
+        receive('assistant', {'text': 'finished summary'})
+        receive('state', {'busy': False, 'status': 'completed'})
+        self.assertTrue(any(kind == 'summary' and 'finished summary' in data['text']
+                            for kind, data in events))
+        session.send('next')
+        self.until(lambda: not session.busy)
+        self.assertIsNot(session._server, original)
+        self.assertEqual(len(launches), 2)
+
     def test_summary_reserves_tab_and_ignores_a_second_completion(self):
         session, events, _ = self.make_session()
         child = Mock()

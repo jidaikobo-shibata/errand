@@ -599,6 +599,8 @@ class Session:
 
     def reset(self):
         with self._lock:
+            if self._closed:
+                raise RpcError('この会話は終了しています。')
             if self._busy or self._loading_models:
                 raise RpcError('実行中の処理を終えてから、新しいお願いを始めてください。')
             self._generation += 1
@@ -607,9 +609,9 @@ class Session:
             self._tools.clear()
             self._text = ''
             old = self._detach_connection()
-        if old:
-            self._background_cleanup(lambda: self._stop_connection(old))
-        self._emit('reset')
+            if old:
+                self._background_cleanup(lambda: self._stop_connection(old))
+            self._emit('reset')
 
     def summarize(self, conversation, model=None, effort=None):
         if not conversation.strip():

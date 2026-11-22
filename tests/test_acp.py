@@ -326,6 +326,39 @@ class ACPTests(unittest.TestCase):
                 if scratch.exists():
                     scratch.rename(Path(cleanup) / 'scratch')
 
+    def test_reset_notification_is_queued_before_the_next_send(self):
+        session, events, _ = self.make_session()
+        cleaning, release, sending, sent = (threading.Event() for _ in range(4))
+        cleanup = session._background_cleanup
+
+        def pause_cleanup(callback):
+            cleaning.set()
+            release.wait(3)
+            return cleanup(callback)
+
+        def send():
+            sending.set()
+            session.send('next')
+            sent.set()
+
+        resetter = threading.Thread(target=session.reset)
+        sender = threading.Thread(target=send)
+        with patch.object(session, '_background_cleanup', side_effect=pause_cleanup), \
+                patch.object(session._pool, 'submit'):
+            resetter.start()
+            try:
+                self.assertTrue(cleaning.wait(1))
+                sender.start()
+                self.assertTrue(sending.wait(1))
+                self.assertFalse(sent.wait(0.1))
+            finally:
+                release.set()
+                resetter.join(timeout=4)
+                if sender.ident is not None:
+                    sender.join(timeout=4)
+        self.assertTrue(sent.is_set())
+        self.assertEqual([kind for kind, _ in events if kind in ('reset', 'user')], ['reset', 'user'])
+
     def test_send_after_reset_waits_for_previous_transport_stop(self):
         session, events, launches = self.make_session()
         stopping, release, waiting = (threading.Event() for _ in range(3))

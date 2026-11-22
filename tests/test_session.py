@@ -62,6 +62,30 @@ class SessionTests(unittest.TestCase):
         session._event(session._generation, previous_start)
         self.assertIsNone(session._turn_id)
 
+    def test_interrupt_during_command_discovery_prevents_codex_start(self):
+        session = self.session
+        preparing, release = threading.Event(), threading.Event()
+        server = Mock()
+
+        def command():
+            preparing.set()
+            release.wait(3)
+            return ['fixture']
+
+        with patch.object(session, '_server_command', side_effect=command), \
+                patch('chat_foundation.codex.session.AppServer', return_value=server):
+            try:
+                session.send('test')
+                self.assertTrue(preparing.wait(1))
+                session.interrupt()
+                release.set()
+                self.finished()
+                server.start.assert_not_called()
+                self.assertTrue(any(kind == 'state' and data.get('status') == 'interrupted'
+                                    for kind, data in self.events))
+            finally:
+                release.set()
+
     def test_early_interrupt_waits_for_confirmed_turn_id(self):
         session = self.session
         server = Mock()

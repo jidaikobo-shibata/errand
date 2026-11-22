@@ -251,6 +251,9 @@ class Session:
                 with self._lock:
                     if not self._current(generation):
                         return
+                    if self._interrupt_requested:
+                        self._finish_turn({"status": "interrupted"})
+                        return
                     self._server = server
                 server.start()
                 self._initialize(server, client_info=self.client_info)

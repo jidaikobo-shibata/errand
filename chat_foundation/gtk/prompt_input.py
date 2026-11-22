@@ -19,13 +19,18 @@ class PromptInput:
         self.pending_drop = None
         self.timeout = None
         self.revision = 0
+        self.replaced_selection = None
+        self.selection_idle = None
+        self.preediting = False
         buffer = view.get_buffer()
-        buffer.connect("insert-text", self.check_insertion)
+        self.insertion_guard = buffer.connect("insert-text", self.check_insertion)
         self.deletion_guard = buffer.connect("delete-range", self.check_deletion)
         buffer.connect("changed", self.invalidate)
         buffer.connect("mark-set", self.mark_changed)
         view.connect("paste-clipboard", self.paste)
         view.connect("unmap", self.cancel)
+        view.connect("unmap", self.clear_replaced_selection)
+        view.connect("preedit-changed", self.preedit_changed)
         middle_click = Gtk.GestureClick(button=Gdk.BUTTON_MIDDLE)
         middle_click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         middle_click.connect("pressed", self.paste_primary)
@@ -82,22 +87,63 @@ class PromptInput:
         self.report_error(f"{source}の読み取りが時間切れになりました。")
         return GLib.SOURCE_REMOVE
 
+    def clear_replaced_selection(self, *_):
+        if self.selection_idle is not None:
+            GLib.source_remove(self.selection_idle)
+            self.selection_idle = None
+        self.replaced_selection = None
+
+    def expire_selection(self):
+        self.selection_idle = None
+        if not self.preediting:
+            self.clear_replaced_selection()
+        return GLib.SOURCE_REMOVE
+
+    def preedit_changed(self, _view, text):
+        self.preediting = bool(text)
+        if self.replaced_selection is not None and self.selection_idle is None:
+            self.selection_idle = GLib.idle_add(self.expire_selection)
+
     def check_insertion(self, buffer, location, text, length):
-        # insert-text runs before GTK inserts or lays out the new text.
+        # GTK may delete the old selection before committing replacement text.
+        replacement = self.replaced_selection
+        self.clear_replaced_selection()
         current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
         offset = location.get_offset()
-        if not self.fits(current[:offset] + text + current[offset:]):
-            buffer.stop_emission_by_name("insert-text")
+        if self.fits(current[:offset] + text + current[offset:]):
+            return
+        buffer.stop_emission_by_name("insert-text")
+        if replacement is not None:
+            expected, removed, left, cursor_at_left = replacement
+            if current == expected and offset == left:
+                with buffer.handler_block(self.insertion_guard):
+                    buffer.insert(buffer.get_iter_at_offset(left), removed)
+                start = buffer.get_iter_at_offset(left)
+                end = buffer.get_iter_at_offset(left + len(removed))
+                if not cursor_at_left:
+                    start, end = end, start
+                buffer.select_range(start, end)
 
     def check_deletion(self, buffer, start, end):
-        if start.get_line() == end.get_line():
+        self.clear_replaced_selection()
+        left, right = start.get_offset(), end.get_offset()
+        selection = buffer.get_selection_bounds()
+        replaces_selection = selection and tuple(it.get_offset() for it in selection) == (left, right)
+        joins_lines = start.get_line() != end.get_line()
+        if not joins_lines and not replaces_selection:
             return
         current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
-        result = current[:start.get_offset()] + current[end.get_offset():]
-        original_max = max(map(len, prompt_lines(current)))
-        if max(map(len, prompt_lines(result))) > max(original_max, MAX_PROMPT_LINE_CHARACTERS):
-            self.report_limit()
-            buffer.stop_emission_by_name("delete-range")
+        result = current[:left] + current[right:]
+        if joins_lines:
+            original_max = max(map(len, prompt_lines(current)))
+            if max(map(len, prompt_lines(result))) > max(original_max, MAX_PROMPT_LINE_CHARACTERS):
+                self.report_limit()
+                buffer.stop_emission_by_name("delete-range")
+                return
+        if replaces_selection:
+            cursor_at_left = buffer.get_iter_at_mark(buffer.get_insert()).get_offset() == left
+            self.replaced_selection = (result, current[left:right], left, cursor_at_left)
+            self.selection_idle = GLib.idle_add(self.expire_selection)
 
     def paste(self, view):
         # Check before deleting the selection, so a rejected paste keeps the draft.

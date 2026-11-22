@@ -111,8 +111,7 @@ class Window(Adw.ApplicationWindow):
         prompt_has_focus = self.current is not None and self.get_focus() is self.current.input
         prompt_boundary_key = (modifiers == Gdk.ModifierType.CONTROL_MASK
                                and keyval in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Home, Gdk.KEY_End))
-        if (prompt_has_focus and self.current.prompt_input.preediting
-                and (keyval == Gdk.KEY_Escape or prompt_boundary_key)):
+        if prompt_has_focus and self.current.prompt_input.preediting:
             return False
         if self.current and self.current.bookmark_button.menu.get_visible() and keyval == Gdk.KEY_Escape:
             self.current.bookmark_button.menu.popdown()

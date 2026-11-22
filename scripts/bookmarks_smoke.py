@@ -40,6 +40,19 @@ def check():
                                (Gdk.KEY_Home, 0), (Gdk.KEY_End, 3)):
             assert app.window.key_controller.emit('key-pressed', keyval, 0, control)
             assert input_buffer.get_iter_at_mark(input_buffer.get_insert()).get_offset() == offset
+        original_bindings = app.action_bindings
+
+        def custom_bindings(action):
+            return ('<Control>n',) if action == 'new-tab' else original_bindings(action)
+
+        with patch.object(app, 'action_bindings', side_effect=custom_bindings):
+            with patch.object(app.window, 'run_shortcut') as shortcut:
+                view.input.emit('preedit-changed', '変換中')
+                assert not app.window.key_controller.emit('key-pressed', Gdk.KEY_n, 0, control)
+                shortcut.assert_not_called()
+                view.input.emit('preedit-changed', '')
+                assert app.window.key_controller.emit('key-pressed', Gdk.KEY_n, 0, control)
+                shortcut.assert_called_once_with('new-tab')
         input_buffer.set_text('')
         view.input.emit('preedit-changed', '変換中')
         assert not app.window.key_controller.emit('key-pressed', Gdk.KEY_Escape, 0, Gdk.ModifierType(0))

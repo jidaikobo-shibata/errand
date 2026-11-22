@@ -65,6 +65,7 @@ class Conversation(Gtk.Box):
         self.requests = {}
         self.attachments = {}
         self.pending_submission = None
+        self._draft_revision = 0
         self.prompt_history = []
         self._prompt_history_index = None
         self._recalling_prompt = False
@@ -312,7 +313,7 @@ class Conversation(Gtk.Box):
             self.get_display(), self.input_css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.input = PromptTextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, accepts_tab=False)
         self.prompt_input = PromptInput(self.input, self.report_prompt_limit, self.status.set_text)
-        self.input.get_buffer().connect("changed", self.prompt_edited)
+        self.input.get_buffer().connect("changed", self.prompt_buffer_changed)
         self.input.get_buffer().connect("mark-set", self.prompt_cursor_moved)
         self.prompt_pointer = Gtk.GestureClick(button=0)
         self.prompt_pointer.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
@@ -468,6 +469,10 @@ class Conversation(Gtk.Box):
         if self.owner.current is self:
             self.input.grab_focus()
 
+    def prompt_buffer_changed(self, *_):
+        self._draft_revision += 1
+        self.prompt_edited()
+
     def prompt_edited(self, *_):
         if not self._recalling_prompt:
             self._prompt_history_index = None
@@ -590,7 +595,7 @@ class Conversation(Gtk.Box):
             entry = self.selected_model()
             if entry is None:
                 raise RuntimeError("モデルを取得して選択してから送信してください。")
-            draft = text
+            draft, revision = text, self._draft_revision
             attachments = dict(self.attachments)
             if self.attachments and getattr(self.session, 'supports_files', True) is False:
                 raise ValueError('このAI接続ではファイルを扱えません。')
@@ -601,7 +606,7 @@ class Conversation(Gtk.Box):
                 text += "\n\n対象ファイル（ローカルの絶対パス、JSON配列）:\n" + json.dumps(list(self.attachments), ensure_ascii=False)
             self.session.send(text,
                               model=entry["model"] if entry else None, effort=self.selected_effort(), **extra)
-            self.pending_submission = (draft, attachments, text.strip())
+            self.pending_submission = (draft, attachments, text.strip(), revision)
             self.model_popover.popdown()
             self.clear_navigation_highlight()
             self._navigation_index = None
@@ -1000,13 +1005,12 @@ class Conversation(Gtk.Box):
         if kind == "submitted":
             pending = self.pending_submission
             if pending and pending[2] == data["text"]:
-                draft, attachments, _ = pending
+                draft, attachments, _, revision = pending
                 self.pending_submission = None
                 self.prompt_history.append(draft)
                 self._prompt_history_index = None
-                buffer = self.input.get_buffer()
-                if buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), False) == draft:
-                    buffer.set_text("")
+                if self._draft_revision == revision and not self.input.is_composing():
+                    self.input.get_buffer().set_text("")
                 for path, row in attachments.items():
                     if self.attachments.get(path) is row:
                         self.remove_attachment(path)
@@ -1202,7 +1206,6 @@ class Conversation(Gtk.Box):
                 respond({"answers": {qid: {"answers": [entry.get_text()]} for qid, entry in entries}})
             button.connect("clicked", submit)
             box.append(button)
-            box.response_entry = entries[0][1] if entries else button
             box.response_entry = entries[0][1] if entries else button
         elif method == "item/permissions/requestApproval":
             box.append(label("要求された権限を許可しますか？"))

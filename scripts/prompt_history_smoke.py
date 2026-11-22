@@ -32,7 +32,7 @@ def verify(_):
         for draft in ('最初のお願い\n二行目', '次のお願い'):
             buffer.set_text(draft)
             sent = draft + '\n対象ファイル（検証用）'
-            view.pending_submission = (draft, {}, sent)
+            view.pending_submission = (draft, {}, sent, view._draft_revision)
             view.event('submitted', {'text': sent})
         assert view.prompt_history == ['最初のお願い\n二行目', '次のお願い']
         view.prompt_input.read_text(Mock())
@@ -87,15 +87,26 @@ def verify(_):
         buffer.set_text('書きかけ')
         assert not press(Gdk.KEY_Up)
         # An accepted older submission must not overwrite a newer draft.
-        view.pending_submission = ('送ったお願い', {}, '送ったお願い')
+        view.pending_submission = ('送ったお願い', {}, '送ったお願い', view._draft_revision - 1)
         view.event('submitted', {'text': '送ったお願い'})
         assert text() == '書きかけ'
         buffer.set_text('')
         assert press(Gdk.KEY_Up) and text() == '送ったお願い'
         # Failed/unacknowledged submissions are not history entries.
-        view.pending_submission = ('失敗したお願い', {}, '失敗したお願い')
+        view.pending_submission = ('失敗したお願い', {}, '失敗したお願い', view._draft_revision)
         view.event('error', {'message': '検証エラー'})
         assert '失敗したお願い' not in view.prompt_history
+        buffer.set_text('同じお願い')
+        view.pending_submission = ('同じお願い', {}, '同じお願い', view._draft_revision)
+        buffer.set_text('')
+        buffer.set_text('同じお願い')
+        view.event('submitted', {'text': '同じお願い'})
+        assert text() == '同じお願い'
+        view.pending_submission = ('同じお願い', {}, '同じお願い', view._draft_revision)
+        view.input.emit('preedit-changed', '変換中')
+        view.event('submitted', {'text': '同じお願い'})
+        assert text() == '同じお願い'
+        view.input.emit('preedit-changed', '')
         other = app.window.new_tab()
         assert not other.prompt_history
         assert view.prompt_history

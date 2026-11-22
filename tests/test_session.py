@@ -160,6 +160,42 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(any(kind == "error" and "依頼ID" in data["message"] for kind, data in self.events))
         server.close.assert_called_once_with()
 
+    def test_resolved_early_approval_is_never_replayed(self):
+        for resolve_during_replay in (False, True):
+            with self.subTest(resolve_during_replay=resolve_during_replay):
+                session = self.session
+                server = Mock()
+                session._server, session._thread_id = server, "thread"
+                approval = {"id": "approval", "method": "item/commandExecution/requestApproval",
+                            "params": {"threadId": "thread", "turnId": "turn"}}
+                generation = session._generation
+                original_request = session._request
+
+                def resolve():
+                    session._event(generation, {"method": "serverRequest/resolved",
+                                                "params": {"requestId": "approval"}})
+
+                def request(generation, message, *, replay=False):
+                    if replay:
+                        resolve()
+                    return original_request(generation, message, replay=replay)
+
+                def start(*_):
+                    original_request(generation, approval)
+                    if not resolve_during_replay:
+                        resolve()
+                    response = Future()
+                    response.set_result({"turn": {"id": "turn"}})
+                    return response
+
+                session._busy = True
+                server.request.side_effect = start
+                with patch.object(session, "_request", side_effect=request):
+                    session._send(generation, "test")
+                self.assertNotIn("approval", session._requests)
+                self.assertFalse(any(kind == "request" for kind, _ in self.events))
+                server.reject.assert_not_called()
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

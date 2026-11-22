@@ -48,7 +48,7 @@ class Session:
         self._turn_id = None
         self._starting_turn = False
         self._early_completions = {}
-        self._early_requests = []
+        self._early_requests = {}
         self._early_updates = []
         self._submission_id = 0
         self._busy = False
@@ -300,7 +300,7 @@ class Session:
                 self._starting_turn = False
                 completion = self._early_completions.get(turn_id)
                 self._early_completions.clear()
-                early_requests, self._early_requests = self._early_requests, []
+                early_requests = tuple(self._early_requests.values())
                 self._turn_id = turn_id
                 self._emit("submitted", text=text)
                 updates, self._early_updates = self._early_updates, []
@@ -312,7 +312,7 @@ class Session:
                     self._emit("state", busy=True, message="実行中…")
                 interrupt = self._busy and self._interrupt_requested
             for request in early_requests:
-                self._request(generation, request)
+                self._request(generation, request, replay=True)
             if interrupt:
                 self._interrupt(generation, submission_id)
         except Exception as error:
@@ -377,8 +377,10 @@ class Session:
                 elif self._busy and self._turn_id and turn_id == self._turn_id:
                     self._finish_turn(turn)
             elif method == "serverRequest/resolved":
-                self._requests.pop(params.get("requestId"), None)
-                self._emit("request_resolved", request_id=params.get("requestId"))
+                request_id = params.get("requestId")
+                self._early_requests.pop(request_id, None)
+                self._requests.pop(request_id, None)
+                self._emit("request_resolved", request_id=request_id)
             elif method == "error":
                 error = params.get("error", {})
                 self._emit("error", message=error.get("message", str(error)))
@@ -394,7 +396,7 @@ class Session:
             self._emit("error", message=turn["error"].get("message", str(turn["error"])))
         self._emit("state", busy=False, message=messages.get(status, status), status=status)
 
-    def _request(self, generation, message):
+    def _request(self, generation, message, *, replay=False):
         from ..core.elicitation import confirmation_key
 
         method, request_id = message["method"], message["id"]
@@ -407,11 +409,15 @@ class Session:
             server = self._server
             if not self._current(generation) or server is None:
                 return
+            if replay:
+                if self._early_requests.get(request_id) is not message:
+                    return
+                self._early_requests.pop(request_id)
             params = dict(message.get("params") or {})
             thread_id, turn_id = params.get("threadId"), params.get("turnId")
             wrong_thread = thread_id is not None and thread_id != self._thread_id
             if method in supported and not wrong_thread and turn_id is not None and self._starting_turn:
-                self._early_requests.append(message)
+                self._early_requests[request_id] = message
                 return
             wrong_turn = turn_id is not None and (not self._busy or turn_id != self._turn_id)
             if method in supported and not (wrong_thread or wrong_turn):
@@ -631,6 +637,7 @@ class Session:
             raise RpcError("実行中のお願いを中断してから、新しいお願いを始めてください。")
         with self._lock:
             self._generation += 1
+            self._early_requests.clear()
             old, self._server = self._server, None
             if old:
                 self._stopping_servers.add(old)

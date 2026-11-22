@@ -171,13 +171,14 @@ class JsonRpcProcess:
         if not process or self._stopped:
             return
         # Signal the entire private group, even if its original leader exited.
-        self._signal_group(signal.SIGTERM)
-        deadline = time.monotonic() + 1
-        while time.monotonic() < deadline:
-            if not self._signal_group(0):
-                break
-            time.sleep(0.02)
-        self._signal_group(signal.SIGKILL)
+        if self._signal_group(signal.SIGTERM):
+            deadline = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                if not self._signal_group(0):
+                    break
+                time.sleep(0.02)
+            else:
+                self._signal_group(signal.SIGKILL)
         process.wait(timeout=2)
         for reader in self._readers:
             if reader is not threading.current_thread():

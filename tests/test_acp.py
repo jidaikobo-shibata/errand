@@ -31,6 +31,16 @@ class TransportTests(unittest.TestCase):
                 future.result(timeout=0)
         disconnected.assert_called_once()
 
+    def test_transport_skips_forced_signal_after_the_group_exits(self):
+        transport = JsonRpcProcess([], '.', Mock(), Mock(), Mock())
+        transport._process = Mock()
+        for exist, expected in ((False, [signal.SIGTERM]), (True, [signal.SIGTERM, 0])):
+            with self.subTest(exist=exist):
+                transport._stopped = False
+                with patch.object(transport, '_signal_group', side_effect=[exist, False]) as send_signal:
+                    transport.close()
+                    self.assertEqual([call.args[0] for call in send_signal.call_args_list], expected)
+
     def test_request_after_reader_ends_fails_without_writing(self):
         transport = JsonRpcProcess([], '.', Mock(), Mock(), Mock())
         transport._process = Mock(stdout=BytesIO(), poll=Mock(return_value=None))

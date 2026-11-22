@@ -3,9 +3,11 @@
 import errno
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import platform
+import shutil
 import ssl
 import sys
 import tarfile
@@ -109,16 +111,23 @@ def probe_codex(binary, cancel=None, client_info=None):
     """Check the actual app-server handshake, without an account or a prompt."""
     from .protocol import AppServer, server_command
     from .session import Session
-    with tempfile.TemporaryDirectory(prefix='errand-setup-check-') as directory:
+    directory = tempfile.mkdtemp(prefix='errand-setup-check-')
+    server = None
+    try:
         server = AppServer(server_command(str(binary)), directory, lambda _: None,
                            lambda message: server.reject(message['id']), lambda _: None)
+        server.start()
+        # A freshly downloaded Intel binary can need over a minute for
+        # Rosetta's first translation. The GUI remains cancellable.
+        Session._initialize(server, timeout=180, cancel=cancel, client_info=client_info)
+    finally:
         try:
-            server.start()
-            # A freshly downloaded Intel binary can need over a minute for
-            # Rosetta's first translation. The GUI remains cancellable.
-            Session._initialize(server, timeout=180, cancel=cancel, client_info=client_info)
-        finally:
-            server.close()
+            if server is not None:
+                server.close()
+        except Exception as error:
+            logging.getLogger(__name__).exception('Codex setup probe did not stop; retaining %s', directory)
+            raise SetupError('動作確認用のCodexを停止できませんでした。') from error
+        shutil.rmtree(directory)
 
 
 def install_runtime(root, arch, cancel, progress, probe=None):

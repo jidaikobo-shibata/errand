@@ -1,3 +1,4 @@
+import shutil
 import errno
 import hashlib
 import io
@@ -182,6 +183,17 @@ class RuntimeTests(unittest.TestCase):
         self.assertNotIn('ready', events)
         self.assertNotIn('error', events)
         setup.close()
+
+    def test_failed_probe_shutdown_retains_working_directory(self):
+        with patch('errand.protocol.AppServer') as factory, \
+                patch('errand.session.Session._initialize'), \
+                self.assertLogs('errand.runtime', level='ERROR'):
+            factory.return_value.close.side_effect = TimeoutError('stop timed out')
+            with self.assertRaisesRegex(SetupError, '停止できませんでした'):
+                probe_codex('/fixture/codex')
+        directory = Path(factory.call_args.args[1])
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        self.assertTrue(directory.is_dir())
 
     def test_unresponsive_probe_can_be_cancelled_and_reaped_promptly(self):
         cancel = threading.Event()

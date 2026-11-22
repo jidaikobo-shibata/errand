@@ -46,6 +46,7 @@ class Session:
         self._stopping_servers = set()
         self._failed_servers = set()
         self._generation = 0
+        self._conversation_generation = 0
         self._closed = False
         self._server = None
         self._thread_id = None
@@ -81,12 +82,16 @@ class Session:
 
     def _emit(self, kind, **data):
         generation = self._generation
+        conversation_generation = self._conversation_generation
+        transcript_event = kind in {"user", "submitted", "delta", "assistant"}
 
         summary_token = self._summary_result_token if kind == "summary" else None
 
         def deliver():
             current = kind.startswith("models") or generation == self._generation
-            if summary_token is not None:
+            if transcript_event:
+                current = conversation_generation == self._conversation_generation
+            elif summary_token is not None:
                 current = summary_token is self._summary_result_token
             if not self._closed and current:
                 self.emit(kind, data)
@@ -726,6 +731,7 @@ class Session:
             if self._busy:
                 raise RpcError("実行中のお願いを中断してから、新しいお願いを始めてください。")
             self._generation += 1
+            self._conversation_generation += 1
             self._summary_result_token = None
             self._early_requests.clear()
             old, self._server = self._server, None

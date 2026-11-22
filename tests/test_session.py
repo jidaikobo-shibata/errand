@@ -696,6 +696,32 @@ class SessionTests(unittest.TestCase):
         server.close.assert_called_once_with()
         self.assertFalse(session.busy)
 
+    def test_forced_interrupt_keeps_queued_transcript_until_reset(self):
+        session = self.session
+        deliveries = []
+        session.dispatch = deliveries.append
+        server = session._server = Mock()
+        session._thread_id, session._busy = "thread", True
+        response = Future()
+        response.set_result({"turn": {"id": "turn", "status": "inProgress"}})
+        server.request.return_value = response
+        session._send(session._generation, "draft")
+        session._event(session._generation, {"method": "item/agentMessage/delta", "params": {
+            "turnId": "turn", "itemId": "answer", "delta": "partial answer"}})
+        session._interrupt_requested = True
+        session._interrupt_deadline(server, session._generation, session._submission_id)
+        for deliver in deliveries:
+            deliver()
+        self.assertEqual([data["text"] for kind, data in self.events if kind in ("submitted", "delta")],
+                         ["draft", "partial answer"])
+
+        deliveries.clear()
+        session._emit("delta", item_id="answer", text="before reset")
+        session.reset()
+        for deliver in deliveries:
+            deliver()
+        self.assertNotIn("before reset", [data["text"] for kind, data in self.events if kind == "delta"])
+
     def test_interrupt_deadline_stops_cli_without_turn_start_response(self):
         session = self.session
         server = Mock()

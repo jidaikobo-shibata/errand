@@ -248,6 +248,8 @@ def run(_):
         original = ('a' * 99 + '\n') * 999 + 'a' * 99 + 'b'
         buffer.set_text(original)
         buffer.select_range(buffer.get_iter_at_offset(99_999), buffer.get_end_iter())
+        with patch.object(view.prompt_input, 'offset_at', return_value=99_999):
+            view.prompt_input.capture_drag_selection(None, 1, x, y)
         local = Mock()
         local.get_actions.return_value = Gdk.DragAction.MOVE
         local.get_drag.return_value.get_selected_action.return_value = Gdk.DragAction.MOVE
@@ -263,9 +265,13 @@ def run(_):
         buffer.undo()
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == original
         # A different local field may be unable to delete its selected text.
-        origin = Gtk.TextBuffer()
+        origin_view = Gtk.TextView()
+        origin = origin_view.get_buffer()
+        origin_input = prompt_input.PromptInput(origin_view, Mock(), Mock())
         origin.set_text('a' * 4_096 + '\nb')
         origin.select_range(origin.get_iter_at_offset(4_096), origin.get_iter_at_offset(4_097))
+        with patch.object(origin_input, 'offset_at', return_value=4_096):
+            origin_input.capture_drag_selection(None, 1, x, y)
         local.reset_mock()
         local.get_drag.return_value.get_content.return_value = origin.get_selection_content()
         local.read_value_finish.return_value = origin
@@ -277,6 +283,20 @@ def run(_):
         local.finish.assert_called_once_with(Gdk.DragAction(0))
         assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == '宛先'
         assert origin.get_line_count() == 2 and origin.get_has_selection()
+        # Same text elsewhere is still a different drag source selection.
+        origin.set_text('ab ab')
+        origin.select_range(origin.get_start_iter(), origin.get_iter_at_offset(2))
+        with patch.object(origin_input, 'offset_at', return_value=0):
+            origin_input.capture_drag_selection(None, 1, x, y)
+        origin.select_range(origin.get_iter_at_offset(3), origin.get_end_iter())
+        local.reset_mock()
+        with patch.object(view.prompt_input, 'offset_at', return_value=0):
+            assert view.prompt_input.drop_text(None, local, x, y)
+        local.read_value_async.call_args.args[-1](local, None)
+        local.read_async.assert_not_called()
+        local.finish.assert_called_once_with(Gdk.DragAction(0))
+        assert '選択' in view.status.get_text()
+        assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == '宛先'
         view.event('user', {'text': '依頼'})
         view.event('assistant', {'item_id': 'answer', 'text': '回答'})
         assert '依頼' in view.conversation_text()

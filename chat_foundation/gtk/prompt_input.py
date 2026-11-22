@@ -1,4 +1,6 @@
 """Bounded asynchronous paste and text drop for prompt text views."""
+from weakref import ref
+
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk
 
 from ..core.prompt_limits import (MAX_PROMPT_CHARACTERS, MAX_PROMPT_LINE_CHARACTERS,
@@ -19,12 +21,14 @@ class PromptInput:
         self.pending_drop = None
         self.timeout = None
         self.revision = 0
+        self.drag_selection = None
         self.replaced_selection = None
         self.selection_idle = None
         self.preediting = False
         self.user_action = False
         self.explicit_deletion_depth = 0
-        buffer = view.get_buffer()
+        buffer = self.buffer = view.get_buffer()
+        buffer._prompt_input = ref(self)
         self.insertion_guard = buffer.connect("insert-text", self.check_insertion)
         self.deletion_guard = buffer.connect("delete-range", self.check_deletion)
         buffer.connect("changed", self.buffer_changed)
@@ -39,6 +43,10 @@ class PromptInput:
         for signal in ("delete-from-cursor", "backspace", "cut-clipboard"):
             view.connect(signal, self.begin_explicit_deletion)
             view.connect_after(signal, self.end_explicit_deletion)
+        selection_press = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+        selection_press.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        selection_press.connect("pressed", self.capture_drag_selection)
+        view.add_controller(selection_press)
         middle_click = Gtk.GestureClick(button=Gdk.BUTTON_MIDDLE)
         middle_click.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         middle_click.connect("pressed", self.paste_primary)
@@ -240,6 +248,18 @@ class PromptInput:
                 and (any(formats.contain_mime_type(mime) for mime in TEXT_FORMATS)
                      or (drop.get_drag() is not None and formats.contain_gtype(Gtk.TextBuffer))))
 
+    def capture_drag_selection(self, _gesture, count, x, y):
+        self.drag_selection = None
+        bounds = self.selection_offsets(self.buffer)
+        if count == 1 and bounds and bounds[0] <= self.offset_at(x, y) < bounds[1]:
+            # GTK starts native selection drags from this press. It retains
+            # its own source marks, so later selection changes invalidate it.
+            self.drag_selection = (self.revision, bounds)
+
+    def drag_selection_is_current(self):
+        return (self.view.get_editable() and self.view.get_buffer() == self.buffer
+                and self.drag_selection == (self.revision, self.selection_offsets(self.buffer)))
+
     def drop_hits_selection(self, offset):
         bounds = self.view.get_buffer().get_selection_bounds()
         return bool(bounds and bounds[0].get_offset() <= offset <= bounds[1].get_offset())
@@ -284,6 +304,7 @@ class PromptInput:
         revision = self.revision
         data = bytearray()
         move_origin = None
+        origin_snapshot = None
         self.timeout = GLib.timeout_add(PASTE_TIMEOUT_MS, self.timed_out)
 
         def is_current():
@@ -295,8 +316,12 @@ class PromptInput:
 
         def origin_allows_move(origin, text=None):
             selection = origin.get_selection_bounds()
-            if not selection or (text is not None and origin.get_text(*selection, True) != text):
-                read_failed()
+            tracker_ref = getattr(origin, "_prompt_input", None)
+            tracker = tracker_ref() if tracker_ref is not None else None
+            if (tracker is None or not tracker.drag_selection_is_current()
+                    or tracker.drag_selection != origin_snapshot
+                    or (text is not None and origin.get_text(*selection, True) != text)):
+                self.report_error("ドラッグ元の選択を確認できませんでした。選び直してから移動してください。")
                 return False
             return self.deletion_fits(origin, *selection)
 
@@ -344,7 +369,7 @@ class PromptInput:
                     failed_drop.finish(Gdk.DragAction(0))
 
         def local_buffer_ready(source, result):
-            nonlocal move_origin
+            nonlocal move_origin, origin_snapshot
             try:
                 origin = source.read_value_finish(result)
                 if isinstance(origin, GObject.Value):
@@ -353,22 +378,27 @@ class PromptInput:
                 origin = None
             if not is_current():
                 return
+            tracker_ref = getattr(origin, "_prompt_input", None)
+            tracker = tracker_ref() if tracker_ref is not None else None
+            if tracker is None or not tracker.drag_selection_is_current():
+                self.report_error("ドラッグ元の選択を確認できませんでした。選び直してから移動してください。")
+                self.finish(cancel)
+                drop.finish(Gdk.DragAction(0))
+                return
+            origin_snapshot = tracker.drag_selection
             if origin == self.view.get_buffer():
                 self.finish(cancel)
                 # This is a local edit. End the transfer without asking GTK
                 # to delete the source range after we have rearranged it.
                 drop.finish(Gdk.DragAction(0))
-                if revision == self.revision:
+                if revision == self.revision and tracker.drag_selection_is_current():
                     self.move_selection(offset)
-            elif isinstance(origin, Gtk.TextBuffer):
-                if not origin_allows_move(origin):
-                    self.finish(cancel)
-                    drop.finish(Gdk.DragAction(0))
-                    return
+            elif origin_allows_move(origin):
                 move_origin = origin
                 read_stream()
             else:
-                read_stream()
+                self.finish(cancel)
+                drop.finish(Gdk.DragAction(0))
 
         def read_stream():
             source.read_async(TEXT_FORMATS, GLib.PRIORITY_DEFAULT, cancel, stream_ready)

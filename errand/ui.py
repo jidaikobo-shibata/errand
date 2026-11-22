@@ -106,12 +106,16 @@ class Window(Adw.ApplicationWindow):
         self.set_visible(False)
         return True
 
+    def prompt_is_composing(self):
+        return (self.current is not None and self.get_focus() is self.current.input
+                and self.current.prompt_input.preediting)
+
     def key(self, controller, keyval, keycode, state):
         modifiers = state & Gtk.accelerator_get_default_mod_mask()
         prompt_has_focus = self.current is not None and self.get_focus() is self.current.input
         prompt_boundary_key = (modifiers == Gdk.ModifierType.CONTROL_MASK
                                and keyval in (Gdk.KEY_Up, Gdk.KEY_Down, Gdk.KEY_Home, Gdk.KEY_End))
-        if prompt_has_focus and self.current.prompt_input.preediting:
+        if self.prompt_is_composing():
             return False
         if self.current and self.current.bookmark_button.menu.get_visible() and keyval == Gdk.KEY_Escape:
             self.current.bookmark_button.menu.popdown()
@@ -279,11 +283,11 @@ class Application(Adw.Application):
         self.connect("shutdown", self.shutdown_session)
         if sys.platform == "darwin":
             preferences_action = Gio.SimpleAction.new("preferences", None)
-            preferences_action.connect("activate", lambda *_: self.open_preferences())
+            preferences_action.connect("activate", self.run_application_menu_action)
             self.add_action(preferences_action)
             self.set_accels_for_action('app.preferences', list(self.action_bindings('preferences')))
             action = Gio.SimpleAction.new("quit", None)
-            action.connect("activate", lambda *_: self.window.quit_application() if self.window else self.quit())
+            action.connect("activate", self.run_application_menu_action)
             self.add_action(action)
             self.set_accels_for_action('app.quit', list(self.action_bindings('quit')))
             menu = Gio.Menu()
@@ -292,6 +296,17 @@ class Application(Adw.Application):
             application_menu.append(f"{product.name}を終了", "app.quit")
             menu.append_submenu(product.name, application_menu)
             self.connect("startup", lambda _: self.set_menubar(menu))
+
+    def run_application_menu_action(self, action, _parameter):
+        if self.window is not None and self.window.prompt_is_composing():
+            return
+        if action.get_name() == 'preferences':
+            self.open_preferences()
+        elif action.get_name() == 'quit':
+            if self.window is not None:
+                self.window.quit_application()
+            else:
+                self.quit()
 
     def create_bookmark_menu(self, conversation):
         return BookmarkMenu(conversation)

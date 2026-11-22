@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from errand.ui import Application, Gdk, GLib, Gtk
+from errand.ui import Application, Gdk, Gio, GLib, Gtk
 
 app = Application(smoke=True, isolated=True)
 errors = []
@@ -27,6 +27,18 @@ def check():
         view.input.emit('preedit-changed', '')
         app.window.set_focus(view.input)
         assert app.window.get_focus() is view.input
+        for action_name, owner, callback in (
+                ('preferences', app, 'open_preferences'),
+                ('quit', app.window, 'quit_application')):
+            action = Gio.SimpleAction.new(action_name, None)
+            action.connect('activate', app.run_application_menu_action)
+            with patch.object(owner, callback) as handler:
+                view.input.emit('preedit-changed', '変換中')
+                action.activate(None)
+                handler.assert_not_called()
+                view.input.emit('preedit-changed', '')
+                action.activate(None)
+                handler.assert_called_once_with()
         input_buffer = view.input.get_buffer()
         input_buffer.set_text('abc')
         input_buffer.place_cursor(input_buffer.get_iter_at_offset(1))

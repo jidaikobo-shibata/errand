@@ -147,6 +147,21 @@ def run(_):
             buffer.place_cursor(buffer.get_end_iter())
             buffer.insert_at_cursor('X')
             assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'bcdX'
+        # GTK's overwrite commit deletes one cursor position before inserting.
+        view.input.set_overwrite(True)
+        buffer.set_text('a' * 4_095 + 'b')
+        for text in ('日本', '日'):
+            buffer.place_cursor(buffer.get_iter_at_offset(4_095))
+            buffer.begin_user_action()
+            buffer.delete(buffer.get_iter_at_offset(4_095), buffer.get_end_iter())
+            buffer.insert_at_cursor(text)
+            buffer.end_user_action()
+            expected = 'b' if len(text) > 1 else text
+            assert buffer.get_text(buffer.get_iter_at_offset(4_095), buffer.get_end_iter(), True) == expected
+        buffer.place_cursor(buffer.get_iter_at_offset(4_095))
+        view.input.emit('delete-from-cursor', Gtk.DeleteType.CHARS, 1)
+        assert buffer.get_char_count() == 4_095
+        view.input.set_overwrite(False)
         buffer.set_text(('a' * 99 + '\n') * 1_000)
         buffer.insert_at_cursor('b')
         assert buffer.get_char_count() == 100_000

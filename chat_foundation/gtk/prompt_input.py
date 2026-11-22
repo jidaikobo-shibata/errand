@@ -185,7 +185,10 @@ class PromptInput:
         self.clear_replaced_selection()
         if replacement is not None:
             left, right = replacement
-            if offset in (left, right) and self.selection_offsets(buffer) == replacement:
+            selection = self.selection_offsets(buffer)
+            replacing_selection = selection == replacement and offset in replacement
+            overwriting = not selection and self.view.get_overwrite() and offset == left
+            if replacing_selection or overwriting:
                 buffer.stop_emission_by_name("insert-text")
                 if self.fits(current[:left] + text + current[right:]):
                     self.replace_range(buffer, left, right, text)
@@ -232,9 +235,15 @@ class PromptInput:
             return
         self.clear_replaced_selection()
         bounds = (start.get_offset(), end.get_offset())
-        if self.user_action and not self.explicit_deletion_depth and bounds == self.selection_offsets(buffer):
-            # GTK can delete the selection before its IME supplies replacement
-            # text. Wait so that we can validate and apply both steps together.
+        selection = self.selection_offsets(buffer)
+        overwriting = False
+        if not selection and self.view.get_overwrite() and bounds[0] == self.mark_offsets[0]:
+            following = start.copy()
+            following.forward_cursor_position()
+            overwriting = start.get_line() == end.get_line() and following.equal(end)
+        if self.user_action and not self.explicit_deletion_depth and (bounds == selection or overwriting):
+            # GTK deletes the old text before committing a replacement.
+            # Wait so we can validate and apply both steps together.
             buffer.stop_emission_by_name("delete-range")
             self.replaced_selection = bounds
             self.selection_idle = GLib.idle_add(self.expire_selection, priority=GLib.PRIORITY_HIGH_IDLE)

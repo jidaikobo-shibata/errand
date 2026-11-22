@@ -95,7 +95,15 @@ def verify(_):
         # Failed/unacknowledged submissions are not history entries.
         view.pending_submission = ('失敗したお願い', {}, '失敗したお願い', view._draft_revision)
         view.event('error', {'message': '検証エラー'})
+        view.event('state', {'busy': False, 'status': 'failed', 'message': '失敗'})
         assert '失敗したお願い' not in view.prompt_history
+        assert view.pending_submission is None
+        buffer.set_text('受理待ちのお願い')
+        view.pending_submission = ('受理待ちのお願い', {}, '受理待ちのお願い', view._draft_revision)
+        view.event('error', {'message': '処理中の警告'})
+        view.event('submitted', {'text': '受理待ちのお願い'})
+        assert view.prompt_history[-1] == '受理待ちのお願い'
+        assert not text()
         buffer.set_text('同じお願い')
         view.pending_submission = ('同じお願い', {}, '同じお願い', view._draft_revision)
         buffer.set_text('')

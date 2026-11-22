@@ -1093,11 +1093,11 @@ class Conversation(Gtk.Box):
             self.status.set_text(("完了: " if data["completed"] else "実行: ") + description)
         elif kind == "error":
             self._response_failed = True
-            self.pending_submission = None
             self.add_message("エラー", data["message"])
         elif kind == "state":
             busy = data["busy"]
             if not busy:
+                self.pending_submission = None
                 if self._response_timing:
                     self._response_timing.finish(time.monotonic(), data.get('status') or
                                                  ('failed' if self._response_failed else 'completed'))

@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 import os
 import tempfile
 import unittest
@@ -52,6 +53,22 @@ class SettingsTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     settings.save(values)
                 self.assertEqual(path.read_bytes(), before)
+
+    def test_non_displayable_paths_are_rejected_and_saved_file_is_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'settings.json'
+            for key in ('codex-path', 'gemini-env-path', 'gemini-cli-path', 'gemini-mcp-config'):
+                for value in ('/tmp/bad\x00path', '/tmp/bad\ud800path'):
+                    with self.subTest(key=key, value=value):
+                        raw = json.dumps({key: value})
+                        path.write_text(raw)
+                        settings = Settings(path=path)
+                        self.assertTrue(settings.error)
+                        with self.assertRaisesRegex(ValueError, '表示できない文字'):
+                            validate({key: value})
+                        with self.assertRaises(ValueError):
+                            settings.set_font_size(12)
+                        self.assertEqual(path.read_text(), raw)
 
     def test_corrupt_file_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -66,8 +66,9 @@ class JsonRpcProcess:
             self._write({"id": request_id, "method": method, "params": params or {}})
         except Exception as error:
             with self._lock:
-                self._pending.pop(request_id, None)
-            future.set_exception(error)
+                pending = self._pending.pop(request_id, None)
+            if pending is not None:
+                pending.set_exception(error)
         return future
 
     def notify(self, method, params=None):
@@ -110,11 +111,17 @@ class JsonRpcProcess:
                     else:
                         self.on_event(message)
                 elif "id" in message:
+                    response_error = None
+                    if "error" in message:
+                        payload = message["error"]
+                        if not isinstance(payload, dict):
+                            raise RpcError(f"{self.label}から不正な形式の応答を受け取りました。")
+                        response_error = RpcError(payload.get("message", f"{self.label}のエラー"))
                     with self._lock:
                         future = self._pending.pop(message["id"], None)
                     if future and not future.done():
-                        if "error" in message:
-                            future.set_exception(RpcError(message["error"].get("message", f"{self.label}のエラー")))
+                        if response_error is not None:
+                            future.set_exception(response_error)
                         else:
                             future.set_result(message.get("result", {}))
         except Exception as exc:

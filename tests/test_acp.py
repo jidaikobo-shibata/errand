@@ -1,4 +1,5 @@
 from concurrent.futures import Future
+from io import BytesIO
 import json
 import os
 import signal
@@ -12,6 +13,35 @@ import unittest
 from unittest.mock import Mock, patch
 
 from chat_foundation.acp.session import Session
+from chat_foundation.core.process_rpc import JsonRpcProcess, RpcError
+
+
+class TransportTests(unittest.TestCase):
+    def test_malformed_error_response_releases_all_pending_requests(self):
+        disconnected = Mock()
+        transport = JsonRpcProcess([], '.', Mock(), Mock(), disconnected)
+        with patch.object(transport, '_write'):
+            first = transport.request('first')
+            second = transport.request('second')
+        transport._process = Mock(stdout=BytesIO(b'{"id": 1, "error": null}\n'))
+        transport._read_stdout()
+
+        for future in (first, second):
+            with self.assertRaisesRegex(RpcError, '不正な形式'):
+                future.result(timeout=0)
+        disconnected.assert_called_once()
+
+    def test_write_failure_keeps_existing_disconnect_error(self):
+        transport = JsonRpcProcess([], '.', Mock(), Mock(), Mock())
+
+        def disconnect_during_write(_):
+            transport._fail_pending(RpcError('disconnected'))
+            raise OSError('write failed')
+
+        with patch.object(transport, '_write', side_effect=disconnect_during_write):
+            future = transport.request('first')
+        with self.assertRaisesRegex(RpcError, 'disconnected'):
+            future.result(timeout=0)
 
 
 class ACPTests(unittest.TestCase):

@@ -300,6 +300,42 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(approval["command"], "new command")
         self.assertEqual(approval["item"], {})
 
+    def test_reset_cannot_discard_a_submission_that_started_while_waiting_for_lock(self):
+        session = self.session
+        waiting, release = threading.Event(), threading.Event()
+        original_lock = session._lock
+        errors = []
+
+        class DelayedLock:
+            def __enter__(self):
+                if threading.current_thread() is resetter:
+                    waiting.set()
+                    release.wait(3)
+                return original_lock.__enter__()
+
+            def __exit__(self, *args):
+                return original_lock.__exit__(*args)
+
+        def reset():
+            try:
+                session.reset()
+            except RpcError as error:
+                errors.append(str(error))
+
+        resetter = threading.Thread(target=reset)
+        with patch.object(session, "_lock", DelayedLock()), patch.object(session._pool, "submit"):
+            resetter.start()
+            try:
+                self.assertTrue(waiting.wait(1))
+                session.send("next")
+            finally:
+                release.set()
+                resetter.join(timeout=4)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("実行中", errors[0])
+        self.assertTrue(session.busy)
+        self.assertEqual(session._generation, 0)
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

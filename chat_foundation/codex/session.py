@@ -644,9 +644,11 @@ class Session:
             raise
 
     def reset(self):
-        if self._busy:
-            raise RpcError("実行中のお願いを中断してから、新しいお願いを始めてください。")
         with self._lock:
+            if self._closed:
+                raise RpcError("この会話は終了しています。")
+            if self._busy:
+                raise RpcError("実行中のお願いを中断してから、新しいお願いを始めてください。")
             self._generation += 1
             self._early_requests.clear()
             old, self._server = self._server, None
@@ -657,9 +659,9 @@ class Session:
             self._requests.clear()
             self._items.clear()
             self._mcp_confirmations.clear()
-        if old:
-            self._background_cleanup(lambda: self._stop_detached_server(old))
-        self._emit("reset")
+            if old:
+                self._background_cleanup(lambda: self._stop_detached_server(old))
+            self._emit("reset")
 
     def close(self, wait=True):
         with self._lock:

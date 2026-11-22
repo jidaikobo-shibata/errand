@@ -52,6 +52,7 @@ class Session:
         # Only remove the working directory after the transport has stopped.
         self._scratch = tempfile.mkdtemp(prefix='chat-acp-')
         self._generation = 0
+        self._conversation_generation = 0
         self._closed = self._busy = self._loading_models = False
         self._server = self._session_id = None
         self._initializing_disconnected = False
@@ -81,11 +82,15 @@ class Session:
     def _emit(self, kind, generation=None, **data):
         generation = self._generation if generation is None else generation
 
+        conversation_generation = self._conversation_generation
+        transcript_event = kind in {"user", "submitted", "delta", "assistant"}
         summary_token = self._summary_result_token if kind == "summary" else None
 
         def deliver():
             current = kind == "models" or generation == self._generation
-            if summary_token is not None:
+            if transcript_event:
+                current = conversation_generation == self._conversation_generation
+            elif summary_token is not None:
                 current = summary_token is self._summary_result_token
             if not self._closed and current:
                 self.emit(kind, data)
@@ -597,6 +602,7 @@ class Session:
             if self._busy or self._loading_models:
                 raise RpcError('実行中の処理を終えてから、新しいお願いを始めてください。')
             self._generation += 1
+            self._conversation_generation += 1
             self._summary_result_token = None
             self._tools.clear()
             self._text = ''

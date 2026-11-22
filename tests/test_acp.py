@@ -702,6 +702,30 @@ class ACPTests(unittest.TestCase):
         self.assertEqual(len(launches), 2)
         self.assertIsNot(session._server, original)
 
+    def test_completed_transcript_survives_disconnect_but_not_reset(self):
+        session, events, _ = self.make_session()
+        deliveries = []
+        session.dispatch = deliveries.append
+        session._busy, session._item_id = True, 'turn'
+        generation = session._generation
+        session._emit('submitted', generation, text='question')
+        session._event(generation, session._server, {'method': 'session/update', 'params': {
+            'sessionId': session._session_id, 'update': {'sessionUpdate': 'agent_message_chunk',
+                                                        'content': {'type': 'text', 'text': 'answer'}}}})
+        session._finish(generation, 'end_turn')
+        session._disconnected(generation)
+        for deliver in deliveries:
+            deliver()
+        self.assertEqual([data['text'] for kind, data in events
+                          if kind in ('submitted', 'delta', 'assistant')], ['question', 'answer', 'answer'])
+
+        deliveries.clear()
+        session._emit('delta', item_id='turn', text='before reset')
+        session.reset()
+        for deliver in deliveries:
+            deliver()
+        self.assertNotIn('before reset', [data['text'] for kind, data in events if kind == 'delta'])
+
     def test_queued_model_list_survives_disconnect(self):
         session, events, _ = self.make_session()
         events.clear()

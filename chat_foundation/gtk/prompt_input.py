@@ -38,6 +38,7 @@ class PromptInput:
         self.preediting = False
         self.user_action = False
         self.explicit_deletion_depth = 0
+        self.history_replay_depth = 0
         buffer = self.buffer = view.get_buffer()
         buffer._prompt_input = ref(self)
         self.mark_offsets = self.cursor_offsets(buffer)
@@ -47,6 +48,9 @@ class PromptInput:
         buffer.connect("begin-user-action", self.begin_user_action)
         buffer.connect("end-user-action", self.end_user_action)
         buffer.connect("mark-set", self.mark_changed)
+        for signal in ("undo", "redo"):
+            buffer.connect(signal, self.begin_history_replay)
+            buffer.connect_after(signal, self.end_history_replay)
         view.connect("paste-clipboard", self.paste)
         view.connect("unmap", self.cancel)
         view.connect("unmap", self.clear_replaced_selection)
@@ -165,7 +169,16 @@ class PromptInput:
                 GLib.source_remove(self.selection_idle)
             self.selection_idle = GLib.idle_add(self.clear_replaced_selection)
 
+    def begin_history_replay(self, _buffer):
+        self.history_replay_depth += 1
+
+    def end_history_replay(self, _buffer):
+        self.history_replay_depth -= 1
+
     def check_insertion(self, buffer, location, text, length):
+        # GTK can temporarily exceed a limit while replaying a grouped edit.
+        if self.history_replay_depth:
+            return
         current = buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
         offset = location.get_offset()
         replacement = self.replaced_selection
@@ -215,6 +228,8 @@ class PromptInput:
         self.explicit_deletion_depth -= 1
 
     def check_deletion(self, buffer, start, end):
+        if self.history_replay_depth:
+            return
         self.clear_replaced_selection()
         bounds = (start.get_offset(), end.get_offset())
         if self.user_action and not self.explicit_deletion_depth and bounds == self.selection_offsets(buffer):

@@ -103,6 +103,12 @@ def run(_):
         buffer.delete_selection(True, True)
         buffer.insert_at_cursor('\nZ')
         assert buffer.get_text(buffer.get_iter_at_offset(4_094), buffer.get_end_iter(), True) == 'aa\nZb'
+        buffer.undo()
+        assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'a' * 4_096 + '\nb'
+        buffer.redo()
+        assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'a' * 4_096 + '\nZb'
+        buffer.insert_at_cursor('x' * 4_097)
+        assert buffer.get_char_count() == 4_099
         buffer.set_text('abc')
         buffer.select_range(buffer.get_start_iter(), buffer.get_iter_at_offset(1))
         buffer.delete_selection(True, True)

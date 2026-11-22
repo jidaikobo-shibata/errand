@@ -640,18 +640,18 @@ class Session:
             summary._models = self._models
             self._summary = summary
             self._busy = True
-            self._emit("state", busy=True, message="引き継ぎ用の要約を作成中…")
-        try:
-            summary.send("次の会話を新しいCodexスレッドへ引き継ぐために要約してください。\n\n" + conversation,
-                         model=model, effort=effort)
-        except Exception as error:
-            with self._lock:
+            try:
+                summary.send("次の会話を新しいCodexスレッドへ引き継ぐために要約してください。\n\n" + conversation,
+                             model=model, effort=effort)
+            except Exception as error:
                 if self._current(generation) and self._summary is summary:
                     self._summary = None
                     self._busy = False
                     self._emit("state", busy=False, message=str(error))
-            summary.close(wait=False)
-            raise
+                summary.close(wait=False)
+                raise
+            if self._summary is summary:
+                self._emit("state", busy=True, message="引き継ぎ用の要約を作成中…")
 
     def reset(self):
         with self._lock:

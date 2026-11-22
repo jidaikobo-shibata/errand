@@ -380,6 +380,20 @@ class SessionTests(unittest.TestCase):
             self.session.interrupt()
         summary.interrupt.assert_called_once_with()
 
+    def test_summary_can_be_interrupted_as_soon_as_busy_is_announced(self):
+        session = self.session
+        child = Mock()
+
+        def emit(kind, data):
+            if kind == "state" and data["busy"]:
+                child.send.assert_called_once()
+                session.interrupt()
+
+        session.emit = emit
+        with patch("chat_foundation.codex.session.Session", return_value=child):
+            session.summarize("conversation")
+        child.interrupt.assert_called_once_with()
+
     def test_failed_cli_stop_finishes_turn_and_retries_on_close(self):
         session = self.session
         server = Mock()

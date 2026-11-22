@@ -51,6 +51,7 @@ class Session:
         self._submission_id = 0
         self._busy = False
         self._interrupt_requested = False
+        self._interrupt_target = None
         self._model = None
         self._effort = None
         self.approvals_reviewer = "user"
@@ -207,6 +208,7 @@ class Session:
             self._model, self._effort = model, effort
             self._busy = True
             self._interrupt_requested = False
+            self._interrupt_target = None
         self._emit("user", text=text, started_at=time.monotonic())
         self._emit("state", busy=True, message="Codexに接続しています…")
         generation = self._generation
@@ -472,11 +474,18 @@ class Session:
                         or not self._server or not self._turn_id):
                     return
                 server, thread_id, turn_id = self._server, self._thread_id, self._turn_id
+                target = (generation, submission_id, turn_id)
+                if self._interrupt_target == target:
+                    return
+                self._interrupt_target = target
             # A blocked pipe write must not keep tab close from stopping the CLI.
             server.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}).result(timeout=10)
         except Exception as error:
-            if self._current(generation) and submission_id == self._submission_id:
-                self._emit("error", message=f"中断に失敗しました: {error}")
+            with self._lock:
+                if (self._current(generation) and submission_id == self._submission_id
+                        and self._busy and self._turn_id == turn_id):
+                    self._interrupt_target = None
+                    self._emit("error", message=f"中断に失敗しました: {error}")
 
     def _disconnected(self, generation, error):
         with self._lock:

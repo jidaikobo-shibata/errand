@@ -116,6 +116,21 @@ class SessionTests(unittest.TestCase):
         catalogue.close.assert_called_once_with()
         self.assertTrue(scratch.is_dir())
 
+    def test_interrupt_sends_at_most_one_request_per_turn(self):
+        session = self.session
+        server = Mock()
+        completed = Future()
+        completed.set_result({})
+        server.request.return_value = completed
+        session._server = server
+        session._thread_id, session._turn_id = "thread", "turn"
+        session._busy = session._interrupt_requested = True
+
+        session._interrupt(session._generation, session._submission_id)
+        session._interrupt(session._generation, session._submission_id)
+
+        server.request.assert_called_once_with("turn/interrupt", {"threadId": "thread", "turnId": "turn"})
+
     def test_blocked_interrupt_write_does_not_prevent_tab_close(self):
         session = self.session
         entered, release, closed = threading.Event(), threading.Event(), threading.Event()

@@ -128,10 +128,14 @@ def run(_):
         native_targets = [c for c in view.input.observe_controllers()
                           if isinstance(c, Gtk.DropTarget)]
         assert all(c.get_propagation_phase() == Gtk.PropagationPhase.NONE for c in native_targets)
-        for payload, expected in ((b'Y', Gdk.DragAction.COPY),
-                                  (b'Y' * 400_001, Gdk.DragAction(0))):
+        for payload, action, expected in (
+                (b'Y', Gdk.DragAction.COPY, Gdk.DragAction.COPY),
+                (b'Y', Gdk.DragAction.MOVE, Gdk.DragAction.MOVE),
+                (b'Y' * 400_001, Gdk.DragAction.MOVE, Gdk.DragAction(0))):
+            buffer.set_text('Xabc')
             drop = Mock()
-            drop.get_actions.return_value = Gdk.DragAction.COPY
+            drop.get_actions.return_value = action
+            drop.get_drag.return_value = None
             drop.get_formats.return_value = Gdk.ContentFormats.new(['text/plain'])
             stream = Gio.MemoryInputStream.new_from_bytes(GLib.Bytes.new(payload))
             drop.read_finish.return_value = (stream, 'text/plain')
@@ -145,7 +149,8 @@ def run(_):
                 GLib.MainContext.default().iteration(False)
                 time.sleep(.001)
             drop.finish.assert_called_once_with(expected)
-            assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == 'YXabc'
+            assert buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True) == (
+                'YXabc' if expected else 'Xabc')
         drop.get_formats.return_value = Gdk.ContentFormats.new(['text/plain', 'text/uri-list'])
         assert not view.prompt_input.accept_text_drop(None, drop)
         view.event('user', {'text': '依頼'})

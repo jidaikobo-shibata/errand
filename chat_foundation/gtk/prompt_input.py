@@ -5,6 +5,7 @@ from ..core.prompt_limits import MAX_PROMPT_CHARACTERS, fits_prompt
 
 MAX_PASTE_BYTES = 4 * MAX_PROMPT_CHARACTERS
 PASTE_TIMEOUT_MS = 5_000
+TEXT_DROP_ACTIONS = Gdk.DragAction.COPY | Gdk.DragAction.MOVE
 TEXT_FORMATS = ("text/plain;charset=utf-8", "UTF8_STRING", "text/plain")
 
 
@@ -32,8 +33,10 @@ class PromptInput:
         for controller in view.observe_controllers():
             if isinstance(controller, Gtk.DropTarget) and GObject.TYPE_STRING in controller.get_gtypes():
                 controller.set_propagation_phase(Gtk.PropagationPhase.NONE)
-        text_drop = Gtk.DropTargetAsync.new(Gdk.ContentFormats.new(TEXT_FORMATS), Gdk.DragAction.COPY)
+        text_drop = Gtk.DropTargetAsync.new(Gdk.ContentFormats.new(TEXT_FORMATS), TEXT_DROP_ACTIONS)
         text_drop.connect("accept", self.accept_text_drop)
+        text_drop.connect("drag-enter", self.text_drop_motion)
+        text_drop.connect("drag-motion", self.text_drop_motion)
         text_drop.connect("drop", self.drop_text)
         view.add_controller(text_drop)
 
@@ -108,21 +111,37 @@ class PromptInput:
     def accept_text_drop(self, _target, drop):
         formats = drop.get_formats()
         return (self.view.get_editable()
-                and bool(drop.get_actions() & Gdk.DragAction.COPY)
+                and bool(drop.get_actions() & TEXT_DROP_ACTIONS)
                 and not formats.contain_gtype(Gdk.FileList)
                 and not formats.contain_mime_type("text/uri-list")
                 and any(formats.contain_mime_type(mime) for mime in TEXT_FORMATS))
 
+    def text_drop_motion(self, _target, drop, _x, _y):
+        actions = drop.get_actions() & TEXT_DROP_ACTIONS
+        drag = drop.get_drag()
+        # Prefer moving text within the application, and copying from outside.
+        if drag is not None and actions & Gdk.DragAction.MOVE:
+            return Gdk.DragAction.MOVE
+        if actions & Gdk.DragAction.COPY:
+            return Gdk.DragAction.COPY
+        return actions
+
     def drop_text(self, target, drop, x, y):
         if not self.accept_text_drop(target, drop):
             return False
-        self.read_text(drop, self.offset_at(x, y), drop=drop)
+        action = self.text_drop_motion(target, drop, x, y)
+        drag = drop.get_drag()
+        if drag is not None:
+            selected = drag.get_selected_action()
+            if selected in (Gdk.DragAction.COPY, Gdk.DragAction.MOVE) and selected & drop.get_actions():
+                action = selected
+        self.read_text(drop, self.offset_at(x, y), drop=drop, action=action)
         return True
 
     def source_name(self):
         return "ドロップしたテキスト" if self.pending_drop is not None else "クリップボード"
 
-    def read_text(self, source, offset=None, *, drop=None):
+    def read_text(self, source, offset=None, *, drop=None, action=Gdk.DragAction(0)):
         self.cancel()
         cancel = self.pending = Gio.Cancellable()
         self.pending_drop = drop
@@ -159,7 +178,7 @@ class PromptInput:
                         inserted = self.insert_pasted_prompt(
                             text, revision, offset, replace_selection=completed_drop is None)
                         if completed_drop is not None:
-                            completed_drop.finish(Gdk.DragAction.COPY if inserted else Gdk.DragAction(0))
+                            completed_drop.finish(action if inserted else Gdk.DragAction(0))
             except (GLib.Error, UnicodeError):
                 read_failed()
             failed_drop = self.finish(cancel)

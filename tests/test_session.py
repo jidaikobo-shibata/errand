@@ -675,6 +675,29 @@ class SessionTests(unittest.TestCase):
 
         server.request.assert_called_once_with("turn/interrupt", {"threadId": "thread", "turnId": "turn"})
 
+    def test_interrupt_deadline_stops_cli_without_turn_start_response(self):
+        session = self.session
+        server = Mock()
+        requested = threading.Event()
+        pending = Future()
+
+        def request(*_):
+            requested.set()
+            return pending
+
+        server.request.side_effect = request
+        server.close.side_effect = pending.cancel
+        session._server, session._thread_id = server, "thread"
+
+        with patch('chat_foundation.codex.session.INTERRUPT_TIMEOUT_SECONDS', 0.1):
+            session.send("test")
+            self.assertTrue(requested.wait(1))
+            session.interrupt()
+            self.finished()
+        server.close.assert_called_once_with()
+        self.assertFalse(session.busy)
+        self.assertFalse(any(kind == "submitted" for kind, _ in self.events))
+
     def test_interrupt_deadline_stops_cli_without_completion_even_with_ack(self):
         session = self.session
         server = Mock()

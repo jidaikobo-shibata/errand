@@ -282,10 +282,6 @@ class Session:
                                reasoning_effort=result.get("reasoningEffort"))
             if not self._current(generation):
                 return
-            if self._interrupt_requested:
-                self._busy = False
-                self._emit("state", busy=False, message="中断しました。")
-                return
             # Explicit turn policy prevents inherited extra writable roots/network settings.
             sandbox = {"type": "readOnly", "networkAccess": False}
             params = {
@@ -301,6 +297,9 @@ class Session:
             params["effort"] = self._effort
             with self._lock:
                 if not self._current(generation):
+                    return
+                if self._interrupt_requested:
+                    self._finish_turn({"status": "interrupted"})
                     return
                 self._starting_turn = True
                 server = self._server
@@ -541,11 +540,12 @@ class Session:
                 if thread_id is None:
                     stopped_generation = self._detach_interrupted_server(server)
                 else:
-                    if turn_id is None:
+                    if turn_id is None and not self._starting_turn:
                         return
                     target = (generation, submission_id, turn_id)
                     if self._interrupt_target == target:
                         return
+                    self._cancel_interrupt_deadline()
                     self._interrupt_target = target
                     timer = threading.Timer(INTERRUPT_TIMEOUT_SECONDS, self._interrupt_deadline,
                                             args=(server, target))
@@ -554,6 +554,8 @@ class Session:
                     timer.start()
             if thread_id is None:
                 self._finish_interrupted_server(server, stopped_generation)
+                return
+            if turn_id is None:
                 return
             # This write can block independently of the deadline.
             server.request("turn/interrupt", {"threadId": thread_id, "turnId": turn_id}).result(
@@ -584,6 +586,10 @@ class Session:
         self._cancel_interrupt_deadline()
         self._server = None
         self._thread_id = self._turn_id = None
+        self._starting_turn = False
+        self._early_completions.clear()
+        self._early_requests.clear()
+        self._early_updates.clear()
         self._mcp_confirmations.clear()
         self._stopping_servers.add(server)
         self._generation += 1

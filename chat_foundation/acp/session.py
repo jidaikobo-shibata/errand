@@ -272,7 +272,7 @@ class Session:
             if not self._current(generation):
                 return
             turn_id = self._item_id
-            if self._interrupt_in_progress(turn_id):
+            if self._turn_cleanup_in_progress(turn_id):
                 self._deferred_finish = (generation, reason)
                 return
             server, request_ids = self._take_permissions()
@@ -280,7 +280,7 @@ class Session:
         with self._lock:
             if not self._current(generation) or self._item_id != turn_id:
                 return
-            if self._interrupt_in_progress(turn_id):
+            if self._turn_cleanup_in_progress(turn_id):
                 self._deferred_finish = (generation, reason)
                 return
             cancelled = self._interrupt_requested or reason == 'cancelled'
@@ -431,11 +431,11 @@ class Session:
             self._emit('state', generation, busy=True, message='中断しています…')
             self._background_cleanup(lambda: self._interrupt(generation, turn_id))
 
-    def _interrupt_in_progress(self, turn_id):
+    def _turn_cleanup_in_progress(self, turn_id):
         return turn_id is not None and turn_id in (self._cancel_notice_turn, self._stopping_turn)
 
     def _take_deferred_finish(self, turn_id):
-        if self._interrupt_in_progress(turn_id):
+        if self._turn_cleanup_in_progress(turn_id):
             return None
         completion, self._deferred_finish = self._deferred_finish, None
         return completion
@@ -482,14 +482,27 @@ class Session:
                 self._finish(*completion)
 
     def _interrupt_deadline(self, generation, turn_id):
+        self._dispose_connection(expected_turn=turn_id, interrupt_generation=generation)
+
+    def _detach_connection(self):
+        # Call while holding the state lock; closing the server may block.
+        server, self._server = self._server, None
+        self._session_id = None
+        self._requests.clear()
+        return server
+
+    def _dispose_connection(self, expected_turn=None, *, interrupt_generation=None):
         with self._lock:
-            if (not self._current(generation) or self._item_id != turn_id
-                    or self._cancel_notice_turn != turn_id or not self._busy):
+            if expected_turn is not None and (self._item_id != expected_turn or not self._busy):
+                return
+            if interrupt_generation is not None and (
+                    not self._current(interrupt_generation) or self._cancel_notice_turn != expected_turn):
                 return
             server = self._detach_connection()
             if not server:
                 return
-            # close() can fail the pending request before the CLI stops.
+            turn_id = self._item_id if self._busy else None
+            # close() can fail a pending request before the CLI stops.
             self._stopping_turn = turn_id
         try:
             server.close()
@@ -499,21 +512,6 @@ class Session:
                 completion = self._take_deferred_finish(turn_id)
             if completion is not None:
                 self._finish(*completion)
-
-    def _detach_connection(self):
-        # Call while holding the state lock; closing the server may block.
-        server, self._server = self._server, None
-        self._session_id = None
-        self._requests.clear()
-        return server
-
-    def _dispose_connection(self, expected_turn=None):
-        with self._lock:
-            if expected_turn is not None and self._item_id != expected_turn:
-                return
-            server = self._detach_connection()
-        if server:
-            server.close()
 
     def _disconnected(self, generation):
         # Pending requests fail on the reader thread; the waiting worker owns cleanup.

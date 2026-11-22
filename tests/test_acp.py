@@ -545,6 +545,45 @@ class ACPTests(unittest.TestCase):
             self.until(lambda: not session.busy)
             self.assertFalse((Path(session._scratch) / 'slash-executed.txt').exists())
 
+    def test_interrupt_during_launch_preparation_prevents_cli_start(self):
+        preparing, release, cancelled = (threading.Event() for _ in range(3))
+        server = Mock()
+        pending = Future()
+        server.request.return_value = pending
+        server.close.side_effect = pending.cancel
+        events = []
+
+        def launch(*_):
+            preparing.set()
+            release.wait(3)
+            return {'command': [], 'cwd': '.', 'environment': {}}
+
+        session = Session(lambda kind, data: events.append((kind, data)), launch=launch,
+                          instructions='', summary_instructions='', default_model='cached',
+                          process_factory=Mock(return_value=server))
+        session._models = [{'model': 'cached'}]
+        self.addCleanup(session.close)
+        interrupt = session._interrupt
+
+        def observe_interrupt(*args):
+            try:
+                interrupt(*args)
+            finally:
+                cancelled.set()
+
+        with patch.object(session, '_interrupt', side_effect=observe_interrupt):
+            try:
+                session.send('test')
+                self.assertTrue(preparing.wait(1))
+                session.interrupt()
+                self.assertTrue(cancelled.wait(1))
+                release.set()
+                self.until(lambda: any(kind == 'state' and data.get('status') == 'interrupted'
+                                       for kind, data in events))
+                server.start.assert_not_called()
+            finally:
+                release.set()
+
     def test_interrupt_during_setup_does_not_wait_for_model_timeout(self):
         session, events, _ = self.make_session(arguments=('--slow-model',))
         session.send('hello')

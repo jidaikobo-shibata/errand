@@ -93,12 +93,14 @@ class Session:
 
         self.dispatch(deliver)
 
-    def _connect(self, generation):
+    def _connect(self, generation, *, for_turn=False):
         with self._connect_lock:
             while True:
                 with self._lock:
                     if not self._current(generation):
                         raise RpcError('接続を終了しました。')
+                    if for_turn and self._interrupt_requested:
+                        raise RpcError('中断しました。')
                     if self._failed_server:
                         raise RpcError(STOP_FAILED)
                     if self._server and self._session_id:
@@ -115,6 +117,8 @@ class Session:
             with self._lock:
                 if not self._current(generation):
                     raise RpcError('接続を終了しました。')
+                if for_turn and self._interrupt_requested:
+                    raise RpcError('中断しました。')
                 self._server = server
                 self._initializing_disconnected = False
             try:
@@ -252,7 +256,7 @@ class Session:
     def _send(self, generation, text, model, prompt):
         server = None
         try:
-            server = self._connect(generation)
+            server = self._connect(generation, for_turn=True)
             if not self._current(generation):
                 return
             if self.approval_modes and self.approval_mode != self._active_mode:

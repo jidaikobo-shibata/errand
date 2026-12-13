@@ -2,7 +2,7 @@
 """Check compact status layout and bounded scrolling using fake transport."""
 from pathlib import Path
 import sys
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from errand.ui import Application, GLib, Gtk
 root = Path(__file__).resolve().parent.parent
@@ -46,6 +46,37 @@ def verify_notifications():
         send.assert_called_once()
 
 
+def verify_dock_badge():
+    window = app.window
+    first = window.current
+    other = window.new_tab()
+    complete = dict(busy=False, message='入力を待っています。', status='completed')
+    if sys.platform == 'darwin':
+        assert app.mac_dock_badge is not None
+    badge = Mock(wraps=app.mac_dock_badge)
+    with patch.object(app, 'mac_dock_badge', badge), patch.object(window, 'is_active', return_value=True):
+        app.save_preferences({'completion-notifications': True})
+        window.set_visible(True)
+        other.event('user', {'text': '表示中の会話'})
+        other.event('state', complete)
+        badge.set_count.assert_not_called()
+
+        for _ in range(2):
+            first.event('user', {'text': '別のタブの依頼'})
+            first.event('state', complete)
+            badge.set_count.assert_called_with(1)
+        window.set_visible(False)
+        other.event('user', {'text': '隠していたときの依頼'})
+        other.event('state', complete)
+        badge.set_count.assert_called_with(2)
+        window.set_visible(True)
+        window.clear_current_notification()
+        badge.set_count.assert_called_with(1)
+        window.tabs.set_selected_page(first.page)
+        badge.set_count.assert_called_with(0)
+        assert not window.unread_completions
+
+
 def verify():
     global stage
     try:
@@ -59,7 +90,9 @@ def verify():
             assert view.status_scroll.get_policy()[1] == Gtk.PolicyType.NEVER
             if stage == 3:
                 verify_notifications()
+                verify_dock_badge()
                 print('PASS: compact idle status and navigation, long-log scrolling, shrinking after completion')
+                print('PASS: background completion notifications and unread Dock badge counts')
                 app.quit()
                 return False
             view.status.set_text('実行コマンド\n' * 100)

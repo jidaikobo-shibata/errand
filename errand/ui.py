@@ -36,6 +36,7 @@ class Window(Adw.ApplicationWindow):
         self.add_css_class("errand-window")
         self.conversations = []
         self.completion_notifications = {}
+        self.unread_completions = set()
         self.close_dialog = None
         self.connect("close-request", self.hide_on_close)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -108,8 +109,14 @@ class Window(Adw.ApplicationWindow):
                 self.current.focus_input()
 
     def conversation_completed(self, conversation):
-        if (not sys.platform.startswith('linux') or self.app.smoke
-                or not self.app.settings.get('completion-notifications')
+        if self.app.smoke or not self.app.settings.get('completion-notifications'):
+            return
+        if self.app.mac_dock_badge is not None:
+            if not (self.get_visible() and self.is_active() and self.current is conversation):
+                self.unread_completions.add(conversation)
+                self.app.mac_dock_badge.set_count(len(self.unread_completions))
+            return
+        if (not sys.platform.startswith('linux')
                 or any(window.get_visible() and window.is_active()
                        for window in self.app.get_windows())):
             return
@@ -122,12 +129,15 @@ class Window(Adw.ApplicationWindow):
         self.app.send_notification(identifier, notification)
 
     def clear_completion_notification(self, conversation):
+        if conversation in self.unread_completions:
+            self.unread_completions.remove(conversation)
+            self.app.mac_dock_badge.set_count(len(self.unread_completions))
         identifier = self.completion_notifications.pop(conversation, None)
         if identifier is not None:
             self.app.withdraw_notification(identifier)
 
     def clear_current_notification(self, *_):
-        if self.is_active():
+        if self.get_visible() and self.is_active():
             self.clear_completion_notification(self.current)
 
     def hide_on_close(self, *_):
@@ -309,6 +319,7 @@ class Application(Adw.Application):
         self.font_css = Gtk.CssProvider()
         self.mac_shortcut = None
         self.mac_reopen = None
+        self.mac_dock_badge = None
         self.registered_shortcut = ""
         self.shortcut_error = None
         self.connect("activate", self.activate_window)
@@ -433,7 +444,7 @@ class Application(Adw.Application):
         if self.window:
             self.window.codex = self.codex
             if not values['completion-notifications']:
-                for conversation in list(self.window.completion_notifications):
+                for conversation in self.window.unread_completions.union(self.window.completion_notifications):
                     self.window.clear_completion_notification(conversation)
         self.apply_font()
         self.apply_shortcuts()
@@ -466,7 +477,12 @@ class Application(Adw.Application):
                 self.shortcut_error = str(exc)
                 self.window.current.status.set_text(self.shortcut_error)
             if sys.platform == 'darwin':
+                from .macos_dock import MacDockBadge
                 from .macos_reopen import MacReopen
+                try:
+                    self.mac_dock_badge = MacDockBadge()
+                except (OSError, RuntimeError):
+                    logging.exception('Could not set up the Errand Dock badge')
                 try:
                     self.mac_reopen = MacReopen(lambda: GLib.idle_add(self.activate))
                 except (OSError, RuntimeError) as exc:

@@ -66,11 +66,13 @@ class Preferences(Adw.PreferencesWindow):
         self.font.set_value(app.settings.get('font-size'))
         display.add(self.font)
         page.add(display)
-        if sys.platform.startswith('linux'):
+        if sys.platform == 'darwin' or sys.platform.startswith('linux'):
             notifications = Adw.PreferencesGroup(title='通知')
+            subtitle = ('未確認の完了がある会話の数をDockに表示します。' if sys.platform == 'darwin' else
+                        'ほかのアプリを使っているときやErrandを隠しているときに通知します。')
             self.completion_notifications = Adw.SwitchRow(
                 title='作業完了を通知',
-                subtitle='ほかのアプリを使っているときやErrandを隠しているときに通知します。',
+                subtitle=subtitle,
                 active=app.settings.get('completion-notifications'))
             notifications.add(self.completion_notifications)
             page.add(notifications)
@@ -371,7 +373,7 @@ class Preferences(Adw.PreferencesWindow):
                       'codex-path': self.path.get_text().strip(),
                       'open-errand': self.shortcut_value,
                       'shortcuts': self.shortcut_overrides}
-            if sys.platform.startswith('linux'):
+            if sys.platform == 'darwin' or sys.platform.startswith('linux'):
                 values['completion-notifications'] = self.completion_notifications.get_active()
             self.app.save_preferences(values)
         except (ValueError, OSError, RuntimeError) as exc:

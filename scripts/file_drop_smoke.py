@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check native URI conversion, GDK deserialization and attachment widgets."""
+"""Check file selection, native URI conversion and attachment widgets."""
 from pathlib import Path
 import sys
 import tempfile
@@ -82,6 +82,28 @@ def run(_):
             assert list(view.attachments) == [str(file) for file in files]
             assert view.attachment_scroll.get_visible()
             view.clear_attachments()
+            selected = Gio.ListStore.new(Gio.File)
+            for file in files:
+                selected.append(Gio.File.new_for_path(str(file)))
+            with patch.object(Gtk.FileDialog, 'open_multiple') as open_dialog:
+                view.attach_button.emit('clicked')
+                parent, cancellable, callback = open_dialog.call_args.args
+                assert parent is app.window and not cancellable.is_cancelled()
+                dialog = Gtk.FileDialog()
+                with patch.object(dialog, 'open_multiple_finish', return_value=selected):
+                    callback(dialog, None)
+                assert list(view.attachments) == [str(file) for file in files]
+                assert view.file_drop.emit('drop', deserialize(normal), 0., 0.)
+                assert len(view.attachments) == len(files)
+                view.attach_button.emit('clicked')
+                status = view.status.get_text()
+                dismissed = GLib.Error.new_literal(Gtk.DialogError.quark(), 'dismissed',
+                                                  Gtk.DialogError.DISMISSED)
+                with patch.object(dialog, 'open_multiple_finish', side_effect=dismissed):
+                    callback(dialog, None)
+                assert view.status.get_text() == status
+                assert len(view.attachments) == len(files)
+            view.clear_attachments()
             if sys.platform == 'darwin':
                 broken = [gtk422_uri(file) for file in files]
                 native = deserialize(broken)
@@ -115,7 +137,7 @@ def run(_):
             assert view.session.thread_id is None  # A drop never submits a prompt.
             view.clear_attachments()
             assert not view.attachments and not view.attachment_scroll.get_visible()
-            print('PASS: native file URI conversion, Japanese/space/symbol names, duplicates, invalid drops and moved attachments', flush=True)
+            print('PASS: file selection, cancellation, native URIs, duplicate and invalid files, moved attachments', flush=True)
     except Exception as error:
         import traceback
         traceback.print_exc()

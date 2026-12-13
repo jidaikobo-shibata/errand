@@ -64,6 +64,7 @@ class Conversation(Gtk.Box):
         self._highlight_timeout = None
         self.requests = {}
         self.attachments = {}
+        self._attachment_selection = None
         self.pending_submission = None
         self._draft_revision = 0
         self.prompt_history = []
@@ -343,6 +344,10 @@ class Conversation(Gtk.Box):
         self.file_drop.connect("drop", self.drop_files)
         self.add_controller(self.file_drop)
         row = Gtk.Box(spacing=8)
+        self.attach_button = Gtk.Button(label="ファイルを添付…",
+                                        visible=getattr(self.session, 'supports_files', True) is not False)
+        self.attach_button.connect("clicked", self.choose_attachments)
+        row.append(self.attach_button)
         self.send_button = Gtk.Button(label="送信", sensitive=False, focus_on_click=False)
         self.send_button.add_css_class("suggested-action")
         self.send_button.connect("clicked", self.send)
@@ -385,6 +390,8 @@ class Conversation(Gtk.Box):
 
     def close(self):
         self.closed = True
+        if self._attachment_selection is not None:
+            self._attachment_selection.cancel()
         self.prompt_input.cancel()
         self.clear_navigation_highlight()
         self.app.runtime.unsubscribe(self.setup_event)
@@ -501,8 +508,8 @@ class Conversation(Gtk.Box):
         if getattr(self.session, 'supports_files', True) is False:
             advice = '長い文章は分割して送信してください。'
         else:
-            advice = ('長いテキストは改行で分けるか、ファイルとして保存してください。ファイルは入力欄へドロップするか、'
-                      'ファイルのパスとお願いを入力してください。')
+            advice = ('長いテキストは改行で分けるか、ファイルとして保存してください。'
+                      '「ファイルを添付…」から選ぶか、入力欄へドロップできます。')
         self.status.set_text(PROMPT_LIMIT_MESSAGE + advice)
 
     def recall_prompt(self, direction):
@@ -528,7 +535,30 @@ class Conversation(Gtk.Box):
         self._prompt_history_index = index if index < len(self.prompt_history) else None
         return True
 
+    def choose_attachments(self, _):
+        if self.closed or self._attachment_selection is not None:
+            return
+        dialog = Gtk.FileDialog(title="添付するファイルを選択", accept_label="添付")
+        self._attachment_selection = Gio.Cancellable()
+        dialog.open_multiple(self.get_root(), self._attachment_selection, self.attachments_chosen)
+
+    def attachments_chosen(self, dialog, result):
+        self._attachment_selection = None
+        try:
+            files = dialog.open_multiple_finish(result)
+        except GLib.Error as error:
+            if not self.closed and not (
+                error.matches(Gtk.DialogError.quark(), Gtk.DialogError.DISMISSED)
+                or error.matches(Gtk.DialogError.quark(), Gtk.DialogError.CANCELLED)
+            ):
+                self.status.set_text(f"ファイル選択を完了できませんでした。{error.message}")
+            return
+        self.attach_files(files)
+
     def drop_files(self, target, file_list, x, y):
+        return self.attach_files(file_list.get_files())
+
+    def attach_files(self, files):
         if self.closed:
             return False
         if getattr(self.session, 'supports_files', True) is False:
@@ -536,7 +566,7 @@ class Conversation(Gtk.Box):
             return False
         try:
             paths = []
-            for file in file_list.get_files():
+            for file in files:
                 path = file.get_path()
                 if path is None and sys.platform == "darwin":
                     uri = file.get_uri()
@@ -545,7 +575,7 @@ class Conversation(Gtk.Box):
                     if uri.startswith("file%3A///"):
                         path = Gio.File.new_for_uri("file:" + uri[len("file%3A"):]).get_path()
                 if path is None or not Path(path).is_file():
-                    raise ValueError("ローカルのファイルをドロップしてください。")
+                    raise ValueError("ローカルのファイルを指定してください。")
                 paths.append(str(Path(path).absolute()))
             if not paths:
                 return False

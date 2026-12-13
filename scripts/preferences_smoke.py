@@ -38,6 +38,9 @@ def run(_):
         prefs.capture_controller.emit('key-pressed', Gdk.KEY_F5, 0, Gdk.ModifierType.SUPER_MASK)
         assert prefs.shortcut_value == '<Super>F5'
         prefs.font.set_value(16)
+        if sys.platform.startswith('linux'):
+            assert prefs.completion_notifications.get_active()
+            prefs.completion_notifications.set_active(False)
         prefs.path.set_text('relative-invalid-path')
         prefs.save()
         assert prefs.message.get_text()
@@ -46,6 +49,8 @@ def run(_):
         prefs.save()
         assert app.preferences is None
         assert app.settings.get('font-size') == 16
+        if sys.platform.startswith('linux'):
+            assert not app.settings.get('completion-notifications')
         assert math.layout.width > original_width
         assert app.codex == '/bin/sh'
         # Zoom also works in the editor and preserves its contents and Codex path.

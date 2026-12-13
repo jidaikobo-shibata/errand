@@ -1130,8 +1130,13 @@ class Conversation(Gtk.Box):
             if not busy and not data.get("idle_disconnect"):
                 self.pending_submission = None
                 if self._response_timing:
+                    first_finish = self._response_timing.finished_at is None
                     self._response_timing.finish(data.get('finished_at', time.monotonic()), data.get('status') or
                                                  ('failed' if self._response_failed else 'completed'))
+                    if first_finish and data.get('status') == 'completed':
+                        notify = getattr(self.owner, 'conversation_completed', None)
+                        if notify is not None:
+                            notify(self)
                 self.update_copy_group(self._active_copy_group or [], complete=True)
             self.status.set_text(data["message"])
             self.send_button.set_sensitive(not busy)

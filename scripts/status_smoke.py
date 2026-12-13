@@ -2,12 +2,48 @@
 """Check compact status layout and bounded scrolling using fake transport."""
 from pathlib import Path
 import sys
+from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from errand.ui import Application, GLib, Gtk
 root = Path(__file__).resolve().parent.parent
 app = Application(isolated=True, command=[sys.executable, str(root / 'tests/fake_server.py')])
 failures = []
 stage = 0
+
+
+def verify_notifications():
+    if not sys.platform.startswith('linux'):
+        return
+    window = app.window
+    view = window.current
+    other = window.new_tab()
+    complete = dict(busy=False, message='入力を待っています。', status='completed')
+
+    with patch.object(app, 'send_notification') as send, \
+            patch.object(app, 'withdraw_notification') as withdraw:
+        with patch.object(window, 'is_active', return_value=True):
+            view.event('user', {'text': '表示中の依頼'})
+            view.event('state', complete)
+        send.assert_not_called()
+        window.set_visible(False)
+        view.event('user', {'text': '背面で実行した依頼'})
+        view.event('state', complete)
+        view.event('state', complete)
+        send.assert_called_once()
+        identifier, _notification = send.call_args.args
+        assert window.current is other
+        app.activate_action('show-completed-conversation', GLib.Variant('s', identifier))
+        assert window.current is view and window.get_visible()
+        withdraw.assert_called_once_with(identifier)
+
+        window.set_visible(False)
+        view.event('user', {'text': '中断した依頼'})
+        view.event('state', {**complete, 'status': 'interrupted'})
+        send.assert_called_once()
+        app.save_preferences({'completion-notifications': False})
+        view.event('user', {'text': '通知を無効にした依頼'})
+        view.event('state', complete)
+        send.assert_called_once()
 
 
 def verify():
@@ -22,6 +58,7 @@ def verify():
             assert view.navigation_buttons['first'].get_parent().get_height() <= 28
             assert view.status_scroll.get_policy()[1] == Gtk.PolicyType.NEVER
             if stage == 3:
+                verify_notifications()
                 print('PASS: compact idle status and navigation, long-log scrolling, shrinking after completion')
                 app.quit()
                 return False

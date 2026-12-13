@@ -66,6 +66,14 @@ class Preferences(Adw.PreferencesWindow):
         self.font.set_value(app.settings.get('font-size'))
         display.add(self.font)
         page.add(display)
+        if sys.platform.startswith('linux'):
+            notifications = Adw.PreferencesGroup(title='通知')
+            self.completion_notifications = Adw.SwitchRow(
+                title='作業完了を通知',
+                subtitle='ほかのアプリを使っているときやErrandを隠しているときに通知します。',
+                active=app.settings.get('completion-notifications'))
+            notifications.add(self.completion_notifications)
+            page.add(notifications)
         ai = Adw.PreferencesGroup(title='AI', description='変更は新しいタブから適用します。既存の会話は引き継ぎません。')
         self.provider_ids = ('codex', 'gemini-cli')
         self.provider = Adw.ComboRow(title='新しいタブで使うAI', model=Gtk.StringList.new([
@@ -355,14 +363,17 @@ class Preferences(Adw.PreferencesWindow):
             self.keyboard_message.set_text(message)
             return
         try:
-            self.app.save_preferences({'font-size': int(self.font.get_value()),
-                                       'ai-provider': self.provider_ids[self.provider.get_selected()],
-                                       'gemini-env-path': self.gemini_env.get_text().strip(),
-                                       'gemini-cli-path': self.gemini_path.get_text().strip(),
-                                       'gemini-mcp-config': self.gemini_mcp.get_text().strip(),
-                                       'codex-path': self.path.get_text().strip(),
-                                       'open-errand': self.shortcut_value,
-                                       'shortcuts': self.shortcut_overrides})
+            values = {'font-size': int(self.font.get_value()),
+                      'ai-provider': self.provider_ids[self.provider.get_selected()],
+                      'gemini-env-path': self.gemini_env.get_text().strip(),
+                      'gemini-cli-path': self.gemini_path.get_text().strip(),
+                      'gemini-mcp-config': self.gemini_mcp.get_text().strip(),
+                      'codex-path': self.path.get_text().strip(),
+                      'open-errand': self.shortcut_value,
+                      'shortcuts': self.shortcut_overrides}
+            if sys.platform.startswith('linux'):
+                values['completion-notifications'] = self.completion_notifications.get_active()
+            self.app.save_preferences(values)
         except (ValueError, OSError, RuntimeError) as exc:
             self.message.set_text(str(exc))
             self.keyboard_message.set_text(str(exc))

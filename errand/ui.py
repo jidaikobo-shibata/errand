@@ -4,6 +4,7 @@ import argparse
 import logging
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -34,6 +35,7 @@ class Window(Adw.ApplicationWindow):
         self.app, self.codex = app, codex
         self.add_css_class("errand-window")
         self.conversations = []
+        self.completion_notifications = {}
         self.close_dialog = None
         self.connect("close-request", self.hide_on_close)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -66,6 +68,7 @@ class Window(Adw.ApplicationWindow):
         self.tabs.set_shortcuts(Adw.TabViewShortcuts.NONE)
         self.tabs.connect("close-page", self.close_page)
         self.tabs.connect("notify::selected-page", self.selected_tab)
+        self.connect("notify::is-active", self.clear_current_notification)
         bar = Adw.TabBar(view=self.tabs, autohide=False)
         bar.set_tooltip_text("タブを閉じると会話を終了します。閉じた会話は復元できません。")
         root.append(bar)
@@ -97,11 +100,35 @@ class Window(Adw.ApplicationWindow):
         return conversation
 
     def selected_tab(self, *_):
+        self.clear_current_notification()
         if self.current:
             if self.current.requests:
                 GLib.idle_add(self.current.focus_request)
             else:
                 self.current.focus_input()
+
+    def conversation_completed(self, conversation):
+        if (not sys.platform.startswith('linux') or self.app.smoke
+                or not self.app.settings.get('completion-notifications')
+                or any(window.get_visible() and window.is_active()
+                       for window in self.app.get_windows())):
+            return
+        self.clear_completion_notification(conversation)
+        identifier = str(uuid4())
+        notification = Gio.Notification.new(f'{self.app.product.name}の作業が完了しました')
+        notification.set_default_action_and_target(
+            'app.show-completed-conversation', GLib.Variant('s', identifier))
+        self.completion_notifications[conversation] = identifier
+        self.app.send_notification(identifier, notification)
+
+    def clear_completion_notification(self, conversation):
+        identifier = self.completion_notifications.pop(conversation, None)
+        if identifier is not None:
+            self.app.withdraw_notification(identifier)
+
+    def clear_current_notification(self, *_):
+        if self.is_active():
+            self.clear_completion_notification(self.current)
 
     def hide_on_close(self, *_):
         self.set_visible(False)
@@ -249,6 +276,7 @@ class Window(Adw.ApplicationWindow):
     def finish_close(self, page, close):
         if close:
             conversation = page.get_child()
+            self.clear_completion_notification(conversation)
             conversation.close()
             self.conversations.remove(conversation)
         self.tabs.close_page_finish(page, close)
@@ -257,6 +285,7 @@ class Window(Adw.ApplicationWindow):
 
     def shutdown_sessions(self):
         for conversation in list(self.conversations):
+            self.clear_completion_notification(conversation)
             conversation.close()
         self.conversations.clear()
 
@@ -284,6 +313,9 @@ class Application(Adw.Application):
         self.shortcut_error = None
         self.connect("activate", self.activate_window)
         self.connect("shutdown", self.shutdown_session)
+        action = Gio.SimpleAction.new('show-completed-conversation', GLib.VariantType.new('s'))
+        action.connect('activate', self.show_completed_conversation)
+        self.add_action(action)
         if sys.platform == "darwin":
             preferences_action = Gio.SimpleAction.new("preferences", None)
             preferences_action.connect("activate", self.run_application_menu_action)
@@ -299,6 +331,17 @@ class Application(Adw.Application):
             application_menu.append(f"{product.name}を終了", "app.quit")
             menu.append_submenu(product.name, application_menu)
             self.connect("startup", lambda _: self.set_menubar(menu))
+
+    def show_completed_conversation(self, _action, target):
+        if self.window is None:
+            return
+        identifier = target.get_string()
+        for conversation, pending in self.window.completion_notifications.items():
+            if pending == identifier:
+                self.window.clear_completion_notification(conversation)
+                self.window.tabs.set_selected_page(conversation.page)
+                self.window.present()
+                return
 
     def wait_for_credential_write(self):
         if self.preferences is not None and self.preferences.wait_for_key_write(offer_exit=True):
@@ -389,6 +432,9 @@ class Application(Adw.Application):
         self.codex = values["codex-path"] or None
         if self.window:
             self.window.codex = self.codex
+            if not values['completion-notifications']:
+                for conversation in list(self.window.completion_notifications):
+                    self.window.clear_completion_notification(conversation)
         self.apply_font()
         self.apply_shortcuts()
 

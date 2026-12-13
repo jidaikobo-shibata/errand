@@ -37,7 +37,7 @@ jobs:
         run: |
           dist/build-env/bin/python scripts/build_macos_release.py \
             --output "dist/distribution/${{ matrix.arch }}"
-      - name: Verify without Homebrew access
+      - name: Verify startup and Dock badge without Homebrew access
         shell: bash
         run: |
           app_path=$(find "dist/distribution/${{ matrix.arch }}" \

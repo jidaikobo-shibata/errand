@@ -17,6 +17,7 @@ class MacDockBadge:
             ('objc_msgSend', self.objc))
         self.set_label = C.CFUNCTYPE(None, pointer, pointer, pointer)(('objc_msgSend', self.objc))
         self.release = C.CFUNCTYPE(None, pointer, pointer)(('objc_msgSend', self.objc))
+        self.read_string = C.CFUNCTYPE(C.c_char_p, pointer, pointer)(('objc_msgSend', self.objc))
         application = send(self.objc.objc_getClass(b'NSApplication'), lookup(b'sharedApplication'))
         self.tile = send(application, lookup(b'dockTile'))
         if not self.tile:
@@ -27,6 +28,9 @@ class MacDockBadge:
         self.init_selector = lookup(b'initWithUTF8String:')
         self.label_selector = lookup(b'setBadgeLabel:')
         self.release_selector = lookup(b'release')
+        self.read_object = send
+        self.badge_selector = lookup(b'badgeLabel')
+        self.utf8_selector = lookup(b'UTF8String')
 
     def set_count(self, count):
         label = None
@@ -38,3 +42,15 @@ class MacDockBadge:
         finally:
             if label:
                 self.release(label, self.release_selector)
+
+    def verify(self):
+        try:
+            self.set_count(2)
+            label = self.read_object(self.tile, self.badge_selector)
+            if not label or self.read_string(label, self.utf8_selector) != b'2':
+                raise RuntimeError('Dockバッジに件数を設定できませんでした。')
+        finally:
+            self.set_count(0)
+        label = self.read_object(self.tile, self.badge_selector)
+        if label and self.read_string(label, self.utf8_selector):
+            raise RuntimeError('Dockバッジを解除できませんでした。')

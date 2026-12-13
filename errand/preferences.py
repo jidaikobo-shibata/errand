@@ -70,9 +70,11 @@ class Preferences(Adw.PreferencesWindow):
             notifications = Adw.PreferencesGroup(title='通知')
             subtitle = ('未確認の完了がある会話の数をDockに表示します。' if sys.platform == 'darwin' else
                         'ほかのアプリを使っているときやErrandを隠しているときに通知します。')
+            available = sys.platform != 'darwin' or app.mac_dock_badge is not None
             self.completion_notifications = Adw.SwitchRow(
                 title='作業完了を通知',
-                subtitle=subtitle,
+                subtitle=subtitle if available else 'Dockバッジの初期化に失敗したため、現在は利用できません。',
+                sensitive=available,
                 active=app.settings.get('completion-notifications'))
             notifications.add(self.completion_notifications)
             page.add(notifications)

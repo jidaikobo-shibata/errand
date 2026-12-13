@@ -320,6 +320,7 @@ class Application(Adw.Application):
         self.mac_shortcut = None
         self.mac_reopen = None
         self.mac_dock_badge = None
+        self.mac_dock_badge_error = None
         self.registered_shortcut = ""
         self.shortcut_error = None
         self.connect("activate", self.activate_window)
@@ -480,8 +481,12 @@ class Application(Adw.Application):
                 from .macos_dock import MacDockBadge
                 from .macos_reopen import MacReopen
                 try:
-                    self.mac_dock_badge = MacDockBadge()
-                except (OSError, RuntimeError):
+                    badge = MacDockBadge()
+                    if self.smoke:
+                        badge.verify()
+                    self.mac_dock_badge = badge
+                except (OSError, RuntimeError, AttributeError) as error:
+                    self.mac_dock_badge_error = error
                     logging.exception('Could not set up the Errand Dock badge')
                 try:
                     self.mac_reopen = MacReopen(lambda: GLib.idle_add(self.activate))
@@ -541,4 +546,12 @@ def main():
         return 0
     if not Gtk.init_check():
         parser.exit(1, "画面へ接続できません。デスクトップのTerminalから起動してください。\n")
-    return Application(args.codex, args.smoke_test).run([sys.argv[0]])
+    app = Application(args.codex, args.smoke_test)
+    status = app.run([sys.argv[0]])
+    if args.smoke_test and sys.platform == 'darwin' and not status:
+        if app.mac_dock_badge is None:
+            print(f'FAIL: Dock badge verification: {app.mac_dock_badge_error or "not initialized"}',
+                  file=sys.stderr)
+            return 1
+        print('PASS: AppKit Dock badge assignment and removal', flush=True)
+    return status

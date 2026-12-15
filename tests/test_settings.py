@@ -9,6 +9,17 @@ from errand.macos_shortcut import KEYS
 
 
 class SettingsTests(unittest.TestCase):
+    def test_history_setting_persists_and_other_preferences_preserve_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'settings.json'
+            settings = Settings(path=path)
+            self.assertTrue(settings.get('save-conversations'))
+            settings.save({'save-conversations': False})
+            settings.set_font_size(13)
+            self.assertFalse(Settings(path=path).get('save-conversations'))
+        with self.assertRaises(ValueError):
+            validate({'save-conversations': 'yes'})
+
     def test_approval_reviewer_persists_and_survives_other_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'settings.json'

@@ -15,6 +15,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango
 
+from .history import ConversationHistory
 from .markdown_widget import MarkdownView
 from .elicitation_widget import ElicitationView
 from ..core.controller import ConversationController
@@ -44,8 +45,8 @@ def effort_title(value):
     return f"{value}（{names[value]}）" if value in names else value
 
 
-class Conversation(Gtk.Box):
-    def __init__(self, owner, app, codex):
+class Conversation(Gtk.Box, ConversationHistory):
+    def __init__(self, owner, app, codex, *, restored=None, services=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=10,
                          margin_start=16, margin_end=16, margin_bottom=16)
         self.owner = owner
@@ -70,14 +71,16 @@ class Conversation(Gtk.Box):
         self.prompt_history = []
         self._prompt_history_index = None
         self._recalling_prompt = False
-        self.session: ConversationController = app.services.conversation(
+        services = services or app.services
+        self.session: ConversationController = services.conversation(
             self.event, dispatch=GLib.idle_add, codex=codex, command=app.command)
-        self.login = app.services.login(
+        self.login = services.login(
             self.login_event, dispatch=GLib.idle_add, codex=codex, command=app.command)
         name = getattr(self.session, 'assistant_name', None)
         self.assistant_name = name if isinstance(name, str) else 'Codex'
         notice = getattr(self.session, 'notice', None)
         self.backend_notice = notice if isinstance(notice, str) else ''
+        self.history_init(restored)
         self.login_url = None
         self.model_entries = []
         self.effort_values = [None]
@@ -365,6 +368,7 @@ class Conversation(Gtk.Box):
         self.summary_button = Gtk.Button(label="引き継ぎ用の要約を作成", sensitive=False)
         self.summary_button.connect("clicked", self.create_summary)
         menu.append(self.summary_button)
+        self.history_controls(menu)
         self.conversation_popover.set_child(menu)
         self.conversation_menu.set_popover(self.conversation_popover)
         row.append(self.conversation_menu)
@@ -375,7 +379,8 @@ class Conversation(Gtk.Box):
         row.append(self.send_button)
         body.append(row)
         app.runtime.subscribe(self.setup_event)
-        if not app.smoke:
+        self.history_ready(restored)
+        if not app.smoke and not self.archived:
             self.session.load_models()
 
     def model_pointer_pressed(self, controller, count, x, y):
@@ -389,6 +394,9 @@ class Conversation(Gtk.Box):
             GLib.idle_add(self.focus_input)
 
     def close(self):
+        if self.closed:
+            return
+        self.history_close()
         self.closed = True
         if self._attachment_selection is not None:
             self._attachment_selection.cancel()
@@ -478,6 +486,7 @@ class Conversation(Gtk.Box):
 
     def prompt_buffer_changed(self, *_):
         self._draft_revision += 1
+        self.history_schedule()
         self.prompt_edited()
 
     def prompt_edited(self, *_):
@@ -536,7 +545,7 @@ class Conversation(Gtk.Box):
         return True
 
     def choose_attachments(self, _):
-        if self.closed or self._attachment_selection is not None:
+        if self.closed or self.archived or self._attachment_selection is not None:
             return
         dialog = Gtk.FileDialog(title="添付するファイルを選択", accept_label="添付")
         self._attachment_selection = Gio.Cancellable()
@@ -559,7 +568,7 @@ class Conversation(Gtk.Box):
         return self.attach_files(file_list.get_files())
 
     def attach_files(self, files):
-        if self.closed:
+        if self.closed or self.archived:
             return False
         if getattr(self.session, 'supports_files', True) is False:
             self.status.set_text('このAI接続ではファイルを扱えません。本文を入力するか、Codexのタブを使ってください。')
@@ -596,6 +605,7 @@ class Conversation(Gtk.Box):
                 self.attachments[path] = row
                 self.attachment_box.append(row)
             self.attachment_scroll.set_visible(bool(self.attachments))
+            self.history_schedule()
             self.focus_input()
             return True
         except Exception as error:
@@ -607,12 +617,15 @@ class Conversation(Gtk.Box):
         if row:
             self.attachment_box.remove(row)
         self.attachment_scroll.set_visible(bool(self.attachments))
+        self.history_schedule()
 
     def clear_attachments(self):
         for path in list(self.attachments):
             self.remove_attachment(path)
 
     def send(self, _):
+        if self.archived:
+            return
         if not self.prompt_input.ready_for("送信"):
             return
         buffer = self.input.get_buffer()
@@ -637,6 +650,8 @@ class Conversation(Gtk.Box):
                 extra['files'] = list(attachments)
             elif attachments:
                 text += "\n\n対象ファイル（ローカルの絶対パス、JSON配列）:\n" + json.dumps(list(attachments), ensure_ascii=False)
+            text = self.history_wrap_submission(text)
+            self.history_schedule(immediate=True)
             self.session.send(text,
                               model=entry["model"] if entry else None, effort=self.selected_effort(), **extra)
             self.pending_submission = (draft, attachments, text.strip(), revision)
@@ -855,6 +870,7 @@ class Conversation(Gtk.Box):
             self.message_widgets.append(row)
         else:
             self.history.append(box)
+        self.history_message(content, heading, text, markdown)
         self.queue_scroll_bottom()
         self.update_navigation()
         return content
@@ -875,6 +891,8 @@ class Conversation(Gtk.Box):
                 last.timing_label.set_tooltip_text(details)
                 last.timing_label.update_property([Gtk.AccessibleProperty.LABEL], [details])
                 last.timing_label.set_visible(bool(text))
+                if hasattr(last, 'history_message'):
+                    last.history_message.update(timing=text, timing_detail=details)
 
     def copy_message_to_clipboard(self, text):
         self.get_clipboard().set(text)
@@ -1037,9 +1055,13 @@ class Conversation(Gtk.Box):
         if self.closed:
             return
         if kind == "submitted":
+            if self._handoff_submission and data['text'] == self._handoff_submission[0]:
+                self._handoff = None
+                self._handoff_submission = None
             pending = self.pending_submission
             if pending and pending[2] == data["text"]:
                 draft, attachments, _, revision = pending
+                self._used_attachments = list(dict.fromkeys(self._used_attachments + list(attachments)))
                 self.pending_submission = None
                 self.prompt_history.append(draft)
                 self._prompt_history_index = None
@@ -1064,9 +1086,10 @@ class Conversation(Gtk.Box):
             names = [entry["model"] for entry in data["models"]]
             self.model_choice.set_model(Gtk.StringList.new(names))
             index = next((i for i, entry in enumerate(self.model_entries)
-                          if entry["model"] == (previous_model or data.get("default_model"))), 0)
+                          if entry["model"] == (previous_model or self.record["model"] or data.get("default_model"))), 0)
             self.model_choice.set_selected(index)
-            self.set_efforts(self.selected_model(), previous_effort if previous else data.get("default_effort"))
+            self.set_efforts(self.selected_model(), previous_effort if previous else
+                             self.record["effort"] or data.get("default_effort"))
             self.updating_selectors = False
             self.model_status.set_text("" if data["models"]
                                        else "選択できるモデルがありません。新しいタブでお試しください。")
@@ -1091,6 +1114,10 @@ class Conversation(Gtk.Box):
         elif kind == "thread":
             self.update_model_controls()
         elif kind == "user":
+            if self._handoff_submission:
+                wire, visible = self._handoff_submission
+                if data['text'] == wire or data['text'].startswith(wire + '\n\n対象ファイル:\n'):
+                    data = {**data, 'text': visible + data['text'][len(wire):]}
             self._response_timing = ResponseTiming(data.get('started_at', time.monotonic()))
             self._response_failed = False
             if self.topic == "新しいお願い":
@@ -1156,6 +1183,18 @@ class Conversation(Gtk.Box):
             for request_id in list(self.requests):
                 self.remove_request(request_id)
         elif kind == "reset":
+            self.history_close()
+            self.history_init()
+            self.topic = "新しいお願い"
+            if self.page:
+                self.page.set_title(self.topic)
+            if hasattr(self, 'keep_button'):
+                self.keep_button.set_active(False)
+                self.keep_button.set_sensitive(True)
+                self.private_button.set_sensitive(True)
+                self.private_button.set_label('この会話を保存しない…')
+                self.history_update_controls()
+            self.recovery_box.set_visible(False)
             self.invalidate_summary()
             self.prompt_history.clear()
             self._prompt_history_index = None
@@ -1178,6 +1217,11 @@ class Conversation(Gtk.Box):
                 'お願いを入力してください。' if self.backend_notice else random.choice(self.app.product.startup_tips)))
             self.update_model_controls()
             self.focus_input()
+
+        if kind in {"submitted", "user", "assistant", "state", "summary", "error"}:
+            self.history_schedule(immediate=True)
+        elif kind == "delta":
+            self.history_schedule()
 
     def remove_request(self, request_id):
         widget = self.requests.pop(request_id, None)
@@ -1291,16 +1335,7 @@ class Conversation(Gtk.Box):
         return False
 
     def conversation_text(self):
-        texts = []
-        child = self.history.get_first_child()
-        while child:
-            message = child.get_child() if child.has_css_class("errand-message-row") else child
-            heading = message.get_first_child()
-            content = heading.get_next_sibling()
-            text = content.get_source() if isinstance(content, MarkdownView) else content.get_text()
-            texts.append(heading.get_text() + "\n" + text)
-            child = child.get_next_sibling()
-        return "\n\n".join(texts)
+        return "\n\n".join(msg['heading'] + "\n" + msg['text'] for msg in self.record['messages'])
 
     def copy(self, _):
         self.conversation_popover.popdown()

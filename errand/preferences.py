@@ -78,6 +78,14 @@ class Preferences(Adw.PreferencesWindow):
                 active=app.settings.get('completion-notifications'))
             notifications.add(self.completion_notifications)
             page.add(notifications)
+        history = Adw.PreferencesGroup(title='会話の保護', description=(
+            '会話と下書きをこの端末に自動保存します。通常は直近20件・30日間。'
+            '「残す」を付けた会話は自動で削除しません。'))
+        self.save_conversations = Adw.SwitchRow(title='会話を自動保存',
+            subtitle='本人だけが読める権限で平文保存します。オフにしても保存済みの会話は残ります。',
+            active=app.settings.get('save-conversations'))
+        history.add(self.save_conversations)
+        page.add(history)
         ai = Adw.PreferencesGroup(title='AI', description='変更は新しいタブから適用します。既存の会話は引き継ぎません。')
         self.provider_ids = ('codex', 'gemini-cli')
         self.provider = Adw.ComboRow(title='新しいタブで使うAI', model=Gtk.StringList.new([
@@ -368,6 +376,7 @@ class Preferences(Adw.PreferencesWindow):
             return
         try:
             values = {'font-size': int(self.font.get_value()),
+                      'save-conversations': self.save_conversations.get_active(),
                       'ai-provider': self.provider_ids[self.provider.get_selected()],
                       'gemini-env-path': self.gemini_env.get_text().strip(),
                       'gemini-cli-path': self.gemini_path.get_text().strip(),

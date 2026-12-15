@@ -382,3 +382,32 @@ GNOMEではGSettingsを共有し、macOSでは利用者のApplication Support内
 ```bash
 env GSETTINGS_BACKEND=memory python3 scripts/history_pointer_smoke.py
 ```
+
+## 会話の自動保存と復元
+
+`chat_foundation/core/history.py`はGTK・製品に依存しない保存層です。本人のみのディレクトリと
+ファイル権限、ディレクトリFDを基準にした原子的置換、fsync、一つのワーカーによる保存・削除の
+順序を維持します。ディレクトリの排他ロック中だけ、異常終了で残った一時ファイルを片付けます。
+認証・RPC・承認を受け取らない明示的なスナップショット形式を使います。
+生成中と下書きの書き込みを画面側で約1.5秒にまとめ、GUIスレッドでディスクを待ちません。
+自動整理は一覧取得時・タブ解放時に行い、生成チャンクごとに全履歴を読み直しません。
+開いている記録・pinned記録を除外し、通常の終了時には保存ワーカーを完了させます。
+
+`chat_foundation/gtk/history.py`は任意のhost.history_storeとhost.history_enabledを使います。
+省略したホストは保存なしで従来どおり利用できます。発言データを画面・コピー・要約・保存で共用し、
+Markdownのsource-changedで描画前の受信文字も反映します。復元時は新しい通信IDを採用し、
+過去の実行・承認・添付・CLI作業領域を再実行・再利用しません。再開は新規セッションへの
+明示的な引き継ぎであり、元のAIセッションを復帰したものとして表示しません。
+Errandが保存先・保存設定・最近の会話の入口・元のAIの選択を担当します。
+LinuxはXDG_DATA_HOMEの製品ディレクトリ、macOSは製品のApplication Support内を使用します。
+
+```bash
+python3 -m unittest discover -s tests -p test_history.py -v
+python3 scripts/history_recovery_smoke.py
+```
+
+GUI試験は別のWayland・D-Bus・一時HOMEで実行してください。Applicationのisolated/smokeでは
+実際の履歴ディレクトリに触れず、メモリ内ストアを使います。単体試験は一時ディレクトリで
+原子的保存の失敗、突然のプロセス終了後の復元、権限・リンク・破損の拒否、保存順序と自動整理を確認します。
+GUI試験は保存・閲覧・明示的な引き継ぎ・下書きと時間表示・削除後の非復活・保存失敗時の終了保留を確認します。
+macOS実機での履歴表示・保存・復元は別途確認してください。

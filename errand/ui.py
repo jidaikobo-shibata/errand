@@ -17,6 +17,8 @@ from .settings import DEFAULTS, validate
 from .shortcuts import ACTIONS, bindings, key_signature, signature, validate_shortcuts
 from .bookmarks import Bookmarks
 from .bookmark_widget import BookmarkMenu
+from chat_foundation.core.history import HistoryStore
+from chat_foundation.gtk.recent import RecentConversations
 
 
 # Retained as an import-compatible name for existing callers.
@@ -47,8 +49,8 @@ class Window(Adw.ApplicationWindow):
         self.new.update_property([Gtk.AccessibleProperty.LABEL], ["新しいタブ"])
         self.new.connect("clicked", lambda _: self.new_tab())
         header.pack_start(self.new)
-        self.preferences_button = Gtk.Button(tooltip_text="環境設定")
-        self.preferences_button.update_property([Gtk.AccessibleProperty.LABEL], ["環境設定"])
+        self.preferences_button = Gtk.MenuButton(tooltip_text="メニュー")
+        self.preferences_button.update_property([Gtk.AccessibleProperty.LABEL], ["メニュー"])
         menu_icon = Gtk.DrawingArea(width_request=16, height_request=16)
         def draw_menu(widget, context, width, height):
             color = widget.get_color()
@@ -60,7 +62,15 @@ class Window(Adw.ApplicationWindow):
             context.stroke()
         menu_icon.set_draw_func(draw_menu)
         self.preferences_button.set_child(menu_icon)
-        self.preferences_button.connect("clicked", lambda _: app.open_preferences())
+        popover = Gtk.Popover()
+        menu_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4,
+                           margin_start=6, margin_end=6, margin_top=6, margin_bottom=6)
+        for title, callback in (("最近の会話…", self.show_recent), ("環境設定…", app.open_preferences)):
+            button = Gtk.Button(label=title)
+            button.connect('clicked', lambda _, fn=callback: (popover.popdown(), fn()))
+            menu_box.append(button)
+        popover.set_child(menu_box)
+        self.preferences_button.set_popover(popover)
         header.pack_end(self.preferences_button)
         self.tabs = Adw.TabView(vexpand=True, margin_top=10)
         # Keep document-boundary keys available to text widgets, including
@@ -71,7 +81,7 @@ class Window(Adw.ApplicationWindow):
         self.tabs.connect("notify::selected-page", self.selected_tab)
         self.connect("notify::is-active", self.clear_current_notification)
         bar = Adw.TabBar(view=self.tabs, autohide=False)
-        bar.set_tooltip_text("タブを閉じると会話を終了します。閉じた会話は復元できません。")
+        bar.set_tooltip_text("タブを閉じると作業を終了します。保存した会話は「最近の会話」から開けます。")
         root.append(bar)
         root.append(self.tabs)
         self.key_controller = Gtk.EventControllerKey()
@@ -89,13 +99,37 @@ class Window(Adw.ApplicationWindow):
         page = self.tabs.get_selected_page()
         return page.get_child() if page else None
 
-    def new_tab(self):
-        conversation = Conversation(self, self.app, self.codex)
+    def show_recent(self):
+        for conversation in self.conversations:
+            conversation.history_checkpoint()
+        RecentConversations(self.app.history_store, self.open_record, self.delete_record).present(self)
+
+    def delete_record(self, identifier):
+        for conversation in self.conversations:
+            if conversation.record['id'] == identifier:
+                conversation._history_private = True
+                conversation.keep_button.set_sensitive(False)
+                conversation.private_button.set_label('この会話は保存しません')
+                conversation.private_button.set_sensitive(False)
+        return self.app.history_store.delete(identifier)
+
+    def open_record(self, record):
+        for conversation in self.conversations:
+            if conversation.record['id'] == record['id']:
+                self.tabs.set_selected_page(conversation.page)
+                return
+        self.new_tab(restored=record)
+
+    def new_tab(self, *, restored=None):
+        services = self.app.services
+        if restored is not None and hasattr(services, 'for_assistant'):
+            services = services.for_assistant(restored['assistant'])
+        conversation = Conversation(self, self.app, self.codex, restored=restored, services=services)
         self.conversations.append(conversation)
         page = self.tabs.append(conversation)
         conversation.page = page
         page.set_title(conversation.topic)
-        page.set_tooltip("タブを閉じると、この会話を終了します（復元できません）。")
+        page.set_tooltip("タブを閉じると作業を終了します。保存した会話は「最近の会話」から開けます。")
         self.tabs.set_selected_page(page)
         self.refresh_shortcut_labels()
         return conversation
@@ -246,10 +280,10 @@ class Window(Adw.ApplicationWindow):
         if self.app.wait_for_credential_write():
             return
         if not any(conversation.session.busy for conversation in self.conversations):
-            self.app.quit()
+            self.quit_after_history()
             return
         dialog = Adw.AlertDialog(heading=f"作業を停止して{self.get_application().product.name}を終了しますか？",
-                                 body="すべてのタブの作業を停止します。会話と下書きは復元できません。")
+                                 body="すべてのタブの作業を停止します。保存した会話と下書きは「最近の会話」から開けます。")
         dialog.add_response("cancel", "戻る")
         dialog.add_response("quit", "停止して終了")
         dialog.set_response_appearance("quit", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -259,17 +293,17 @@ class Window(Adw.ApplicationWindow):
         def respond(_, response):
             self.close_dialog = None
             if response == "quit" and not self.app.wait_for_credential_write():
-                self.app.quit()
+                self.quit_after_history()
         dialog.connect("response", respond)
         dialog.present(self)
 
     def close_page(self, view, page):
         conversation = page.get_child()
         if not conversation.session.busy:
-            self.finish_close(page, True)
+            self.close_after_history(page)
             return True
         dialog = Adw.AlertDialog(heading="作業を中断して閉じますか？",
-                                 body="このタブの作業を停止し、会話を終了します。閉じた会話は復元できません。")
+                                 body="このタブの作業を停止します。保存した会話は「最近の会話」から開けます。")
         dialog.add_response("cancel", "戻る")
         dialog.add_response("close", "中断して閉じる")
         dialog.set_response_appearance("close", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -278,10 +312,40 @@ class Window(Adw.ApplicationWindow):
         self.close_dialog = dialog
         def respond(_, response):
             self.close_dialog = None
-            self.finish_close(page, response == "close")
+            if response == "close":
+                self.close_after_history(page)
+            else:
+                self.finish_close(page, False)
         dialog.connect("response", respond)
         dialog.present(self)
         return True
+
+    def after_history(self, conversations, success, failure):
+        """Keep explicit close/quit reversible until snapshots reach disk."""
+        pending = [(view, view.history_checkpoint()) for view in conversations]
+        pending = [(view, future) for view, future in pending if future is not None]
+        def poll():
+            if any(not future.done() for _, future in pending):
+                return True
+            failed = [view for view, future in pending if future.exception() is not None]
+            if failed:
+                for view in failed:
+                    view.history_failed()
+                self.tabs.set_selected_page(failed[0].page)
+                failure()
+            else:
+                success()
+            return False
+        if not poll():
+            return
+        GLib.timeout_add(25, poll)
+
+    def close_after_history(self, page):
+        self.after_history([page.get_child()], lambda: self.finish_close(page, True),
+                           lambda: self.finish_close(page, False))
+
+    def quit_after_history(self):
+        self.after_history(list(self.conversations), self.app.quit, lambda: None)
 
     def finish_close(self, page, close):
         if close:
@@ -310,6 +374,7 @@ class Application(Adw.Application):
         self.settings = load_settings(isolated=isolated or smoke, product=product)
         self.services = services if services is not None else AIServices(product, self.settings)
         self.bookmarks = Bookmarks(self.settings.path.parent / 'bookmarks.json', isolated=isolated or smoke)
+        self.history_store = HistoryStore(None if isolated or smoke else product.history_path())
         codex = codex or self.settings.get("codex-path") or None
         self.codex, self.smoke = codex, smoke
         self.command = command
@@ -343,6 +408,9 @@ class Application(Adw.Application):
             application_menu.append(f"{product.name}を終了", "app.quit")
             menu.append_submenu(product.name, application_menu)
             self.connect("startup", lambda _: self.set_menubar(menu))
+
+    def history_enabled(self):
+        return self.settings.get('save-conversations')
 
     def show_completed_conversation(self, _action, target):
         if self.window is None:
@@ -444,6 +512,8 @@ class Application(Adw.Application):
         self.codex = values["codex-path"] or None
         if self.window:
             self.window.codex = self.codex
+            for conversation in self.window.conversations:
+                conversation.history_update_controls()
             if not values['completion-notifications']:
                 for conversation in self.window.unread_completions.union(self.window.completion_notifications):
                     self.window.clear_completion_notification(conversation)
@@ -520,6 +590,8 @@ class Application(Adw.Application):
             cleanup('font styles', lambda: Gtk.StyleContext.remove_provider_for_display(display, self.font_css))
         if self.window:
             cleanup('conversation sessions', self.window.shutdown_sessions)
+        if getattr(self, 'history_store', None) is not None:
+            cleanup('conversation history', self.history_store.close)
 
 
 def main():

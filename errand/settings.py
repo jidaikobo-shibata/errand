@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 
 DEFAULTS = {'font-size': 10, 'codex-path': '', 'open-errand': '', 'shortcuts': {},
-            'completion-notifications': True,
+            'completion-notifications': True, 'save-conversations': True,
             'approval-reviewer': 'user', 'ai-provider': 'codex',
             'gemini-cli-path': '', 'gemini-mcp-config': '', 'gemini-approval-mode': 'default',
             'gemini-env-path': str(Path.home() / '.gemini/.env')}
@@ -29,6 +29,8 @@ def validate(values):
     size = result['font-size']
     if isinstance(size, bool) or not isinstance(size, int) or not 8 <= size <= 28:
         raise ValueError('文字サイズは8〜28ptで指定してください。')
+    if not isinstance(result['save-conversations'], bool):
+        raise ValueError('会話の保存設定が正しくありません。')
     if not isinstance(result['completion-notifications'], bool):
         raise ValueError('作業完了通知の設定が正しくありません。')
     for key in ('codex-path', 'open-errand'):

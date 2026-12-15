@@ -44,6 +44,21 @@ class AIServices(CodexServices):
         from .secret_store import SecretStore
         self.credential_store = SecretStore(product.application_id, isolated=settings.isolated)
 
+    def for_assistant(self, assistant):
+        if assistant not in ('Codex', 'Gemini'):
+            raise ValueError('この会話のAIには対応していません。')
+        provider = 'gemini-cli' if assistant == 'Gemini' else 'codex'
+        settings = self.settings
+        class ProviderSettings:
+            def get(self, name):
+                return provider if name == 'ai-provider' else settings.get(name)
+            def __getattr__(self, name):
+                return getattr(settings, name)
+        service = object.__new__(AIServices)
+        service.__dict__.update(self.__dict__)
+        service.settings = ProviderSettings()
+        return service
+
     def conversation(self, emit, *, dispatch, codex, command):
         if self.settings.get('ai-provider') == 'gemini-cli':
             from chat_foundation.acp.session import Session as ACPSession

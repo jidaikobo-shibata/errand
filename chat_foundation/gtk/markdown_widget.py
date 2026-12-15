@@ -125,7 +125,8 @@ class QuoteBlock(Gtk.Box):
 
 
 class MarkdownView(Gtk.Box):
-    __gsignals__ = {"rendered": (GObject.SignalFlags.RUN_LAST, None, ())}
+    __gsignals__ = {"rendered": (GObject.SignalFlags.RUN_LAST, None, ()),
+                    "source-changed": (GObject.SignalFlags.RUN_LAST, None, ())}
 
     def __init__(self, source="", depth=0):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -155,6 +156,7 @@ class MarkdownView(Gtk.Box):
 
     def set_source(self, source, immediate=False):
         self._source = source
+        self.emit("source-changed")
         if immediate:
             if self._pending is not None:
                 GLib.source_remove(self._pending)

@@ -78,6 +78,12 @@ class ProductDefinition:
     def runtime_root(self):
         return Path.home() / 'Library/Application Support' / self.mac_directory / 'runtimes'
 
+    def history_path(self):
+        if sys.platform == 'darwin':
+            return Path.home() / 'Library/Application Support' / self.mac_directory / 'conversations'
+        return (Path(os.environ.get('XDG_DATA_HOME', Path.home() / '.local/share'))
+                / self.config_directory / 'conversations')
+
     def settings_path(self):
         if sys.platform == 'darwin':
             return Path.home() / 'Library/Application Support' / self.mac_directory / 'settings.json'

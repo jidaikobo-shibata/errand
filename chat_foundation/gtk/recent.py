@@ -8,6 +8,7 @@ class RecentConversations(Adw.Dialog):
         super().__init__(title='最近の会話', content_width=540, content_height=480)
         self.store, self.open_record, self.delete_record = store, open_record, delete_record
         self._closed = False
+        self._opening = False
         self.connect('closed', lambda *_: setattr(self, '_closed', True))
         toolbar = Adw.ToolbarView()
         toolbar.add_top_bar(Adw.HeaderBar())
@@ -25,7 +26,7 @@ class RecentConversations(Adw.Dialog):
         self.reload()
 
     def reload(self):
-        future = self.store.recent()
+        future = self.store.recent_metadata()
         def done(result):
             try:
                 records = result.result()
@@ -37,6 +38,8 @@ class RecentConversations(Adw.Dialog):
 
     def failed(self, message=None):
         if not self._closed:
+            self._opening = False
+            self.list.set_sensitive(True)
             self.status.set_text(message or '会話を読み込めませんでした。保存ファイルを確認してください。')
         return False
 
@@ -65,12 +68,33 @@ class RecentConversations(Adw.Dialog):
         return False
 
     def open(self, record):
+        if self._closed or self._opening:
+            return
+        self._opening = True
+        self.list.set_sensitive(False)
+        self.status.set_text('会話を開いています…')
+        future = self.store.load(record['id'])
+        def done(result):
+            try:
+                value = result.result()
+            except Exception:
+                GLib.idle_add(self.failed, 'この会話を開けませんでした。一覧を開き直してください。')
+            else:
+                GLib.idle_add(self.open_loaded, value)
+        future.add_done_callback(done)
+
+    def open_loaded(self, record):
+        if self._closed:
+            return False
+        self._opening = False
+        self.list.set_sensitive(True)
         try:
             self.open_record(record)
         except Exception:
             self.status.set_text('この会話を開けませんでした。保存した会話は残っています。')
-            return
-        self.close()
+        else:
+            self.close()
+        return False
 
     def confirm_delete(self, record):
         dialog = Adw.AlertDialog(heading='この会話を削除しますか？',

@@ -7,6 +7,7 @@ import tempfile
 import subprocess
 import sys
 import time
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -175,6 +176,146 @@ store.save(record).result()
             self.assertTrue(temporary.exists())
         finally:
             other.close()
+
+    def test_metadata_lists_do_not_reread_unchanged_bodies(self):
+        records = [self.record() for _ in range(3)]
+        for record in records:
+            self.store.save(record).result()
+        with patch.object(self.store, '_read_one', wraps=self.store._read_one) as read:
+            metadata = self.store.recent_metadata().result()
+            self.assertEqual(read.call_count, 3)
+            self.assertNotIn('messages', metadata[0])
+            read.reset_mock()
+            self.store.recent_metadata().result()
+            read.assert_not_called()
+            self.assertEqual(self.store.load(records[0]['id']).result()['id'], records[0]['id'])
+            self.assertEqual(read.call_count, 1)
+        name = self.path / (records[1]['id'] + '.json')
+        changed = json.loads(name.read_text())
+        changed['title'] = '外部で変わった名前'
+        name.write_text(json.dumps(changed))
+        metadata = self.store.recent_metadata().result()
+        self.assertIn('外部で変わった名前', [r['title'] for r in metadata])
+        name.write_text('{')
+        with self.assertRaises(ValueError):
+            self.store.recent_metadata().result()
+
+    def test_pending_saves_keep_only_latest_body_and_all_waiters_complete(self):
+        gate, entered = threading.Event(), threading.Event()
+        self.store._pool.submit(lambda: (entered.set(), gate.wait(5)))
+        entered.wait(1)
+        value = self.record()
+        futures = []
+        try:
+            with patch.object(self.store, '_save', wraps=self.store._save) as save:
+                for index in range(40):
+                    value['draft'] = str(index)
+                    futures.append(self.store.save(value))
+                self.assertEqual(len(self.store._writes), 1)
+                self.assertEqual(self.store._writes[value['id']][0]['draft'], '39')
+                gate.set()
+                for future in futures:
+                    future.result(timeout=3)
+                self.assertEqual(save.call_count, 1)
+            self.assertEqual(self.store.load(value['id']).result()['draft'], '39')
+        finally:
+            gate.set()
+
+    def test_coalescing_respects_delete_and_read_ordering_boundaries(self):
+        gate = threading.Event()
+        self.store._pool.submit(lambda: gate.wait(5))
+        value = self.record(draft='削除の前')
+        try:
+            before = self.store.save(value)
+            delete = self.store.delete(value['id'])
+            absent = self.store.load(value['id'])
+            value['draft'] = '削除の後の新しい保存'
+            after = self.store.save(value)
+            gate.set()
+            before.result(timeout=3)
+            delete.result(timeout=3)
+            with self.assertRaises(FileNotFoundError):
+                absent.result(timeout=3)
+            after.result(timeout=3)
+            self.assertEqual(self.store.load(value['id']).result()['draft'], '削除の後の新しい保存')
+        finally:
+            gate.set()
+
+    def test_coalesced_write_failure_reaches_every_waiter_and_can_retry(self):
+        gate = threading.Event()
+        self.store._pool.submit(lambda: gate.wait(5))
+        try:
+            with patch.object(self.store, '_save', side_effect=OSError('disk full')):
+                futures = [self.store.save(self.record(id='a' * 32)) for _ in range(4)]
+                gate.set()
+                for future in futures:
+                    with self.assertRaises(OSError):
+                        future.result(timeout=3)
+            self.store.save(self.record(id='a' * 32)).result()
+            self.assertEqual(len(self.store.recent_metadata().result()), 1)
+        finally:
+            gate.set()
+
+    def test_deactivate_batch_uses_cached_metadata_and_protects_reactivated_record(self):
+        records = [self.record(pinned=True) for _ in range(4)]
+        for record in records:
+            self.store.save(record).result()
+        self.store.recent_metadata().result()
+        gate = threading.Event()
+        self.store._pool.submit(lambda: gate.wait(5))
+        try:
+            with patch.object(self.store, '_read_one', wraps=self.store._read_one) as read:
+                futures = [self.store.deactivate(record['id']) for record in records]
+                self.assertTrue(all(f is futures[0] for f in futures))
+                gate.set()
+                futures[0].result(timeout=3)
+                read.assert_not_called()
+        finally:
+            gate.set()
+
+    def test_reopened_record_stays_active_after_old_view_cleanup(self):
+        value = self.record(updated=time.time() - 31 * 86400)
+        self.store.activate(value['id'])
+        self.store.save(value).result()
+        gate = threading.Event()
+        self.store._pool.submit(lambda: gate.wait(5))
+        try:
+            released = self.store.deactivate(value['id'])
+            self.store.activate(value['id'])
+            gate.set()
+            released.result(timeout=3)
+            self.assertEqual(len(self.store.recent_metadata().result()), 1)
+            self.store.deactivate(value['id']).result()
+            self.assertEqual(self.store.recent_metadata().result(), [])
+        finally:
+            gate.set()
+
+    def test_cleanup_batch_cannot_expire_another_tabs_pending_final_save(self):
+        old = time.time() - 31 * 86400
+        first, second = self.record(updated=old), self.record(updated=old)
+        for value in (first, second):
+            self.store.activate(value['id'])
+            self.store.save(value).result()
+        self.store.recent_metadata().result()
+        gate = threading.Event()
+        self.store._pool.submit(lambda: gate.wait(5))
+        original = self.store._save
+        def save(value):
+            # Earlier cleanup must still protect this tab's prior durable data.
+            self.assertTrue((self.path / (second['id'] + '.json')).exists())
+            original(value)
+        try:
+            with patch.object(self.store, '_save', side_effect=save):
+                released_first = self.store.deactivate(first['id'])
+                second['updated'] = time.time()
+                saved = self.store.save(second)
+                released_second = self.store.deactivate(second['id'])
+                gate.set()
+                for future in (released_first, saved, released_second):
+                    future.result(timeout=3)
+            self.assertEqual([r['id'] for r in self.store.recent_metadata().result()], [second['id']])
+        finally:
+            gate.set()
 
     def test_unknown_version_and_nonfinite_time_not_silently_accepted(self):
         for changes in ({'version': 2}, {'version': True}, {'id': 1}, {'updated': 1e12}, {'updated': float('nan')}, {'updated': float('inf')}, {'messages': [1]}):

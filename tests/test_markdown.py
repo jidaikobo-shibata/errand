@@ -9,6 +9,17 @@ def parsed(source):
 
 
 class MarkdownTests(unittest.TestCase):
+    def test_cached_inline_renderer_preserves_contextual_markdown(self):
+        source = '題名\n====\n\n- **太字**\n> 引用\n\n```text\n**そのまま**\n```'
+        cache = {}
+        def cached(text):
+            from chat_foundation.core.markdown import inline
+            if text not in cache:
+                cache[text] = inline(text)
+            return cache[text]
+        self.assertEqual(render(source), render(source, render_inline=cached))
+        self.assertEqual(render(source + '\n追記'), render(source + '\n追記', render_inline=cached))
+
     def test_quote_groups_lines_and_preserves_paragraphs(self):
         result = blocks("前文\n> **引用**\n> 続き\n>\n> 次の段落\n\n後文")
         self.assertEqual([part.kind for part in result], ["text", "quote", "text"])

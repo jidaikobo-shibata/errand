@@ -1,5 +1,5 @@
 """Private, atomic local conversation snapshots; no product or GUI dependencies."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 import json
 import fcntl
@@ -57,27 +57,55 @@ def validate_record(value):
 
 
 class HistoryStore:
-    """One ordered worker: UI never waits on disk, writes/deletes cannot overtake each other.
+    """Ordered private snapshots, lightweight metadata and bounded pending bodies.
 
-    A None path is a completely isolated in-memory store for tests. Active records
-    are protected from retention; pinned records never expire automatically.
+    Only the worker owns the metadata cache. File signatures invalidate it after
+    external edits; no new on-disk format or migration is required. A None path
+    is a completely isolated in-memory store for tests.
     """
+    META_FIELDS = ('version', 'id', 'title', 'assistant', 'updated', 'pinned', 'state')
+
     def __init__(self, path=None):
         self.path = Path(path) if path is not None else None
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='conversation-history')
         self._memory = {}
-        self._active = set()
+        self._active = {}
         self._lock = threading.Lock()
         self._fd = None
+        self._metadata = None
+        self._signatures = {}
+        self._writes = {}
+        self._prune_entry = None
+        self._closed = False
 
     def activate(self, identifier):
         with self._lock:
-            self._active.add(identifier)
+            self._active[identifier] = self._active.get(identifier, 0) + 1
 
     def deactivate(self, identifier):
+        # Release only when earlier saves have completed. A queued older cleanup
+        # must not expire this record while its final snapshot is still pending.
         with self._lock:
-            self._active.discard(identifier)
-        return self._pool.submit(self._prune)
+            if self._prune_entry is not None:
+                self._prune_entry[0].append(identifier)
+                return self._prune_entry[1]
+            self._writes.clear()
+            entry = [[identifier], None]
+            self._prune_entry = entry
+            entry[1] = self._pool.submit(self._release_and_prune, entry)
+            return entry[1]
+
+    def _release_and_prune(self, entry):
+        with self._lock:
+            if self._prune_entry is entry:
+                self._prune_entry = None
+            for identifier in entry[0]:
+                count = self._active.get(identifier, 0)
+                if count > 1:
+                    self._active[identifier] = count - 1
+                else:
+                    self._active.pop(identifier, None)
+        return self._prune()
 
     def _directory(self):
         if self._fd is None:
@@ -88,7 +116,6 @@ class HistoryStore:
                 os.close(fd)
                 raise OSError('会話の保存先には本人だけがアクセスできる必要があります。')
             try:
-                # Also guards orphan cleanup from another live writer.
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 for name in os.listdir(fd):
                     if re.fullmatch(r'\.[a-f0-9]{32}\.tmp', name):
@@ -99,43 +126,74 @@ class HistoryStore:
             self._fd = fd
         return self._fd
 
-    def _read_all(self):
+    @staticmethod
+    def _identifier(identifier):
+        if not isinstance(identifier, str) or not ID.fullmatch(identifier):
+            raise ValueError('会話の識別子が正しくありません。')
+        return identifier + '.json'
+
+    @staticmethod
+    def _check_file(info):
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_size > MAX_BYTES):
+            raise OSError('安全に読み込めない会話ファイルがあります。')
+        return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+                info.st_mode, info.st_uid, info.st_nlink)
+
+    def _read_one(self, identifier):
+        name = self._identifier(identifier)
         if self.path is None:
-            return deepcopy(list(self._memory.values()))
-        fd = self._directory()
-        values = []
-        for name in os.listdir(fd):
+            if identifier not in self._memory:
+                raise FileNotFoundError('会話が見つかりません。')
+            return deepcopy(self._memory[identifier])
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=self._directory())
+        with os.fdopen(fd, 'rb') as source:
+            self._check_file(os.fstat(source.fileno()))
+            data = source.read(MAX_BYTES + 1)
+            if len(data) > MAX_BYTES:
+                raise ValueError('会話ファイルが大きすぎます。')
+            value = validate_record(json.loads(data))
+            if value['id'] != identifier:
+                raise ValueError('会話の識別子が一致しません。')
+            return value
+
+    def _sync_metadata(self):
+        if self.path is None:
+            self._metadata = {key: {k: value[k] for k in self.META_FIELDS}
+                              for key, value in self._memory.items()}
+            return
+        directory = self._directory()
+        metadata, signatures = {}, {}
+        for name in os.listdir(directory):
             if not name.endswith('.json') or not ID.fullmatch(name[:-5]):
                 continue
-            file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
-            with os.fdopen(file_fd, 'rb') as source:
-                info = os.fstat(source.fileno())
-                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-                        or info.st_mode & 0o077 or info.st_size > MAX_BYTES):
-                    raise OSError('安全に読み込めない会話ファイルがあります。')
-                data = source.read(MAX_BYTES + 1)
-                if len(data) > MAX_BYTES:
-                    raise ValueError('会話ファイルが大きすぎます。')
-                value = validate_record(json.loads(data))
-                if value['id'] != name[:-5]:
-                    raise ValueError('会話の識別子が一致しません。')
-                values.append(value)
-        return values
+            identifier = name[:-5]
+            signature = self._check_file(os.stat(name, dir_fd=directory, follow_symlinks=False))
+            if self._metadata is not None and self._signatures.get(identifier) == signature:
+                value = self._metadata[identifier]
+            else:
+                record = self._read_one(identifier)
+                value = {k: record[k] for k in self.META_FIELDS}
+            metadata[identifier], signatures[identifier] = value, signature
+        self._metadata, self._signatures = metadata, signatures
 
     def _delete(self, identifier):
-        if not ID.fullmatch(identifier):
-            raise ValueError('会話の識別子が正しくありません。')
+        name = self._identifier(identifier)
         if self.path is None:
             self._memory.pop(identifier, None)
         else:
             try:
-                os.unlink(identifier + '.json', dir_fd=self._directory())
+                os.unlink(name, dir_fd=self._directory())
                 os.fsync(self._fd)
             except FileNotFoundError:
                 pass
+        if self._metadata is not None:
+            self._metadata.pop(identifier, None)
+        self._signatures.pop(identifier, None)
 
     def _prune(self):
-        values = sorted(self._read_all(), key=lambda r: r['updated'], reverse=True)
+        self._sync_metadata()
+        values = sorted(self._metadata.values(), key=lambda r: r['updated'], reverse=True)
         with self._lock:
             active = set(self._active)
         count = 0
@@ -145,6 +203,7 @@ class HistoryStore:
             count += 1
             if count > 20 or value['updated'] < time.time() - 30 * 86400:
                 self._delete(value['id'])
+        return sorted(self._metadata.values(), key=lambda r: r['updated'], reverse=True)
 
     def _save(self, record):
         value = validate_record(record)
@@ -156,10 +215,10 @@ class HistoryStore:
         else:
             directory = self._directory()
             temporary = '.' + uuid4().hex + '.tmp'
-            file_fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                              0o600, dir_fd=directory)
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=directory)
             try:
-                with os.fdopen(file_fd, 'wb') as output:
+                with os.fdopen(fd, 'wb') as output:
                     output.write(data)
                     output.flush()
                     os.fsync(output.fileno())
@@ -170,20 +229,72 @@ class HistoryStore:
                     os.unlink(temporary, dir_fd=directory)
                 except FileNotFoundError:
                     pass
+            if self._metadata is not None:
+                self._signatures[value['id']] = self._check_file(os.stat(
+                    value['id'] + '.json', dir_fd=directory, follow_symlinks=False))
+        if self._metadata is not None:
+            self._metadata[value['id']] = {k: value[k] for k in self.META_FIELDS}
+
+    def _drain_write(self, identifier, entry):
+        with self._lock:
+            if self._writes.get(identifier) is entry:
+                del self._writes[identifier]
+            record, futures = entry
+        running = [future for future in futures if future.set_running_or_notify_cancel()]
+        try:
+            self._save(record)
+        except Exception as error:
+            for future in running:
+                future.set_exception(error)
+        else:
+            for future in running:
+                future.set_result(None)
 
     def save(self, record):
-        return self._pool.submit(self._save, deepcopy(record))
+        identifier = record.get('id')
+        self._identifier(identifier)
+        snapshot, future = deepcopy(record), Future()
+        with self._lock:
+            if self._closed:
+                raise RuntimeError('会話の保存処理は終了しています。')
+            # Saves delimit cleanup batches, preserving executor order.
+            self._prune_entry = None
+            entry = self._writes.get(identifier)
+            if entry is None:
+                entry = [snapshot, [future]]
+                self._writes[identifier] = entry
+                self._pool.submit(self._drain_write, identifier, entry)
+            else:
+                entry[0] = snapshot
+                entry[1].append(future)
+        return future
+
+    def _barrier(self, function, *args):
+        with self._lock:
+            self._writes.clear()
+            self._prune_entry = None
+            return self._pool.submit(function, *args)
 
     def delete(self, identifier):
-        return self._pool.submit(self._delete, identifier)
+        return self._barrier(self._delete, identifier)
+
+    def load(self, identifier):
+        """Read just the selected conversation, checking its actual file again."""
+        return self._barrier(self._read_one, identifier)
+
+    def recent_metadata(self):
+        """List lightweight metadata; never retain all conversation bodies."""
+        return self._barrier(lambda: deepcopy(self._prune()))
 
     def recent(self):
-        def read():
-            self._prune()
-            return sorted(self._read_all(), key=lambda r: r['updated'], reverse=True)
-        return self._pool.submit(read)
+        """Compatibility API for callers explicitly requesting full snapshots."""
+        return self._barrier(lambda: [self._read_one(r['id']) for r in self._prune()])
 
     def close(self):
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
         self._pool.shutdown(wait=True)
         if self._fd is not None:
             os.close(self._fd)

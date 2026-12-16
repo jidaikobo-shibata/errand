@@ -86,6 +86,8 @@ BACKTICK_RUN = re.compile(r"`+")
 
 def math_blocks(source):
     """Find math delimiters outside inline code; preserve unfinished displays."""
+    if not any(marker in source for marker in ("$", r"\[", r"\(")):
+        return [Block("text", source)] if source else []
     result, start, position = [], 0, 0
     while position < len(source):
         if source.startswith(("\\\\", "\\`"), position):
@@ -146,9 +148,10 @@ def prose_blocks(source):
                 index += 1
             result.append(Block("quote", "".join(quoted)))
             continue
-        header = table_cells(lines[index])
-        separators = table_cells(lines[index + 1]) if index + 1 < len(lines) else []
-        if ("|" in lines[index] and len(header) == len(separators)
+        possible_table = "|" in lines[index] and index + 1 < len(lines)
+        header = table_cells(lines[index]) if possible_table else []
+        separators = table_cells(lines[index + 1]) if possible_table else []
+        if (possible_table and len(header) == len(separators)
                 and all(re.fullmatch(r":?-{3,}:?", cell) for cell in separators)):
             if prose:
                 result.extend(math_blocks("".join(prose)))
@@ -248,7 +251,7 @@ def inline(text, depth=0):
     return "".join(output)
 
 
-def render(source):
+def render(source, *, render_inline=inline):
     lines = source.split("\n")
     output = []
     fence = None
@@ -271,20 +274,20 @@ def render(source):
         heading = re.match(r"^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?$", line)
         if heading:
             sizes = ["xx-large", "x-large", "large", "medium", "medium", "medium"]
-            output.append(f'<span weight="bold" size="{sizes[len(heading[1]) - 1]}">' + inline(heading[2]) + '</span>')
+            output.append(f'<span weight="bold" size="{sizes[len(heading[1]) - 1]}">' + render_inline(heading[2]) + '</span>')
         elif index < len(lines) and line.strip() and re.fullmatch(r" {0,3}(=+|-+)\s*", lines[index]):
             size = "xx-large" if lines[index].strip().startswith("=") else "x-large"
-            output.append(f'<span weight="bold" size="{size}">' + inline(line) + '</span>')
+            output.append(f'<span weight="bold" size="{size}">' + render_inline(line) + '</span>')
             index += 1
         elif re.fullmatch(r" {0,3}(\*\s*){3,}| {0,3}(-\s*){3,}| {0,3}(_\s*){3,}", line):
             output.append("────────────")
         elif (item := re.match(r"^(\s*)(?:[-+*]|(\d+)[.)])\s+(.+)$", line)):
             prefix = (item[2] + ".") if item[2] else "•"
-            output.append(item[1] + prefix + " " + inline(item[3]))
+            output.append(item[1] + prefix + " " + render_inline(item[3]))
         elif (quote := re.match(r"^ {0,3}>\s?(.*)$", line)):
-            output.append("│ " + inline(quote[1]))
+            output.append("│ " + render_inline(quote[1]))
         else:
-            output.append(inline(line))
+            output.append(render_inline(line))
     if fence:
         # Render unfinished fences as code while a response is streaming.
         output.append('<span font_family="monospace">' + escape("\n".join(code_lines)) + '</span>')

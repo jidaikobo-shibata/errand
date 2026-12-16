@@ -679,7 +679,7 @@ class Conversation(Gtk.Box, ConversationHistory):
 
     def update_model_controls(self):
         self.summary_button.set_sensitive(not self.session.busy and self.selected_model() is not None
-                                          and bool(self.conversation_text()))
+                                          and bool(self.record["messages"]))
         locked = self.session.busy
         self.approval_choice.set_sensitive(not locked and (bool(self.approval_modes) or getattr(self.session, 'supports_auto_review', True) is not False))
         self.model_button.set_sensitive(not locked)

@@ -30,7 +30,8 @@ def check():
         assert record['messages'][1]['text'] == '完成した回答'
         assert record['messages'][1]['timing'] == '2.0秒 · 初字 1.0秒'
         assert record['draft'] == '次の相談の書きかけ'
-        window.finish_close(view.page, True)
+        window.tabs.close_page(view.page)
+        assert view.closed
         window.open_record(record)
         restored = window.current
         assert restored.archived

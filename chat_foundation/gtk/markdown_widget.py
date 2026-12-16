@@ -56,28 +56,49 @@ class TableBlock(Gtk.Grid):
         self.update(block)
 
     def update(self, block):
-        if getattr(self, "block", None) == block:
+        old = getattr(self, 'block', None)
+        if old == block:
             return
+        columns = len(block.rows[0])
+        if old is not None and len(old.rows[0]) != columns:
+            for cell in self.cells:
+                self.remove(cell)
+            self.cells = []
+            old = None
         self.block = block
-        while (child := self.get_first_child()) is not None:
-            self.remove(child)
-        self.cells = []
-        self.update_property([Gtk.AccessibleProperty.LABEL], ["表: " + "、".join(block.rows[0])])
+        header_changed = old is None or old.rows[0] != block.rows[0]
+        alignment_changed = old is None or old.alignments != block.alignments
+        if header_changed:
+            self.update_property([Gtk.AccessibleProperty.LABEL], ["表: " + "、".join(block.rows[0])])
+        needed = len(block.rows) * columns
+        for cell in self.cells[needed:]:
+            self.remove(cell)
+        self.cells = self.cells[:needed]
         for row_index, row in enumerate(block.rows):
+            previous = old.rows[row_index] if old is not None and row_index < len(old.rows) else None
+            if previous == row and not header_changed and not alignment_changed:
+                continue
             for column, text in enumerate(row):
-                cell = Gtk.Label(wrap=True, selectable=True, hexpand=True, valign=Gtk.Align.FILL)
-                cell.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
-                cell.set_max_width_chars(24)
-                cell.set_xalign({"left": 0, "center": 0.5, "right": 1}[block.alignments[column]])
-                cell.set_markup(inline(text))
-                cell.add_css_class("errand-table-cell")
-                if row_index == 0:
-                    cell.add_css_class("errand-table-header")
-                else:
+                index = row_index * columns + column
+                created = index >= len(self.cells)
+                if created:
+                    cell = Gtk.Label(wrap=True, selectable=True, hexpand=True, valign=Gtk.Align.FILL)
+                    cell.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+                    cell.set_max_width_chars(24)
+                    cell.add_css_class("errand-table-cell")
+                    if row_index == 0:
+                        cell.add_css_class("errand-table-header")
+                    self.attach(cell, column, row_index, 1, 1)
+                    self.cells.append(cell)
+                cell = self.cells[index]
+                changed = created or previous is None or previous[column] != text
+                if changed:
+                    cell.set_markup(inline(text))
+                if created or alignment_changed:
+                    cell.set_xalign({"left": 0, "center": 0.5, "right": 1}[block.alignments[column]])
+                if row_index and (changed or header_changed):
                     cell.update_property([Gtk.AccessibleProperty.LABEL],
                                          [block.rows[0][column] + ": " + cell.get_text()])
-                self.attach(cell, column, row_index, 1, 1)
-                self.cells.append(cell)
 
     def get_text(self):
         return "\n".join(" | ".join(cell.get_text() for cell in self.cells[start:start + len(self.block.rows[0])])
@@ -134,6 +155,7 @@ class MarkdownView(Gtk.Box):
         self._source = source
         self._pending = None
         self._parts = []
+        self._inline_cache = {}
         self.flush()
 
     def get_source(self):
@@ -168,6 +190,20 @@ class MarkdownView(Gtk.Box):
     def flush(self):
         self._pending = None
         parsed = blocks(self._source)
+        previous, current = self._inline_cache, {}
+        cached_characters = 0
+        def render_inline(text):
+            nonlocal cached_characters
+            markup = current.get(text)
+            if markup is None:
+                markup = previous.get(text)
+            if markup is None:
+                markup = inline(text)
+            if (len(text) <= 4096 and len(current) < 512 and text not in current
+                    and cached_characters + len(text) <= 65536):
+                current[text] = markup
+                cached_characters += len(text)
+            return markup
         for index, block in enumerate(parsed):
             if index < len(self._parts) and self._parts[index].block_kind != block.kind:
                 for part in self._parts[index:]:
@@ -189,12 +225,17 @@ class MarkdownView(Gtk.Box):
                 self._parts.append(part)
                 self.append(part)
             part = self._parts[index]
+            if getattr(part, "rendered_block", None) == block:
+                continue
             if isinstance(part, (CodeBlock, TableBlock, MathBlock, QuoteBlock)):
                 part.update(block)
             else:
-                part.set_markup(render(block.text.rstrip("\r\n")))
+                part.set_markup(render(block.text.rstrip("\r\n"), render_inline=render_inline))
+            part.rendered_block = block
         for part in self._parts[len(parsed):]:
             self.remove(part)
         self._parts = self._parts[:len(parsed)]
+        # Retain at most 64K input characters, scoped to this view, never a global transcript cache.
+        self._inline_cache = current
         self.emit("rendered")
         return False

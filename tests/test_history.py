@@ -104,8 +104,10 @@ class HistoryTests(unittest.TestCase):
         value = self.record()
         name = self.path / (value['id'] + '.json')
         name.symlink_to(outside)
-        with self.assertRaises(OSError):
-            self.store.recent().result()
+        rejected = self.store.recent().result()
+        self.assertEqual(rejected, [])
+        self.assertEqual(rejected.unreadable_count, 1)
+        self.assertTrue(name.is_symlink())
         self.store.save(value).result()
         self.assertEqual(outside.read_text(), 'keep')
         self.assertFalse(name.is_symlink())
@@ -119,8 +121,9 @@ class HistoryTests(unittest.TestCase):
         self.store.save(value).result()
         name = self.path / (value['id'] + '.json')
         name.write_text('{')
-        with self.assertRaises(ValueError):
-            self.store.recent().result()
+        rejected = self.store.recent().result()
+        self.assertEqual(rejected, [])
+        self.assertEqual(rejected.unreadable_count, 1)
         self.assertEqual(name.read_text(), '{')
 
     def test_isolated_store_never_touches_disk_and_flushes_on_close(self):
@@ -197,8 +200,13 @@ store.save(record).result()
         metadata = self.store.recent_metadata().result()
         self.assertIn('外部で変わった名前', [r['title'] for r in metadata])
         name.write_text('{')
-        with self.assertRaises(ValueError):
-            self.store.recent_metadata().result()
+        rejected = self.store.recent_metadata().result()
+        self.assertEqual(len(rejected), 2)
+        self.assertEqual(rejected.unreadable_count, 1)
+        self.assertEqual({r['id'] for r in rejected}, {records[0]['id'], records[2]['id']})
+        for row in rejected:
+            self.assertEqual(self.store.load(row['id']).result()['messages'], validate_record(records[0])['messages'])
+        self.assertEqual(name.read_text(), '{')
 
     def test_pending_saves_keep_only_latest_body_and_all_waiters_complete(self):
         gate, entered = threading.Event(), threading.Event()
@@ -316,6 +324,105 @@ store.save(record).result()
             self.assertEqual([r['id'] for r in self.store.recent_metadata().result()], [second['id']])
         finally:
             gate.set()
+
+    def test_partial_listing_preserves_expired_and_over_count_records_until_repair(self):
+        records = [self.record(updated=time.time() - 31 * 86400)]
+        records += [self.record(updated=time.time() + i) for i in range(22)]
+        for value in records:
+            self.store.save(value).result()
+        bad = self.path / (records[-1]['id'] + '.json')
+        bad.write_bytes(b'{')
+        before = {p.name: p.read_bytes() for p in self.path.glob('*.json')}
+        info = bad.stat()
+        for operation in (self.store.recent_metadata, self.store.recent):
+            listing = operation().result()
+            self.assertEqual(len(listing), 22)
+            self.assertEqual(listing.unreadable_count, 1)
+            self.assertIn(records[0]['id'], [r['id'] for r in listing])
+        self.store.deactivate(records[0]['id']).result()
+        self.assertEqual({p.name: p.read_bytes() for p in self.path.glob('*.json')}, before)
+        self.assertEqual((bad.stat().st_ino, bad.stat().st_mtime_ns, bad.stat().st_ctime_ns),
+                         (info.st_ino, info.st_mtime_ns, info.st_ctime_ns))
+        bad.write_text(json.dumps(records[-1]))
+        complete = self.store.recent_metadata().result()
+        self.assertEqual(complete.unreadable_count, 0)
+        self.assertEqual(len(complete), 20)
+        self.assertNotIn(records[0]['id'], [r['id'] for r in complete])
+
+    def test_rejected_file_is_retried_without_rereading_healthy_cached_bodies(self):
+        records = [self.record(updated=time.time() + i) for i in range(3)]
+        for value in records:
+            self.store.save(value).result()
+        first = self.store.recent_metadata().result()
+        self.assertEqual([r['id'] for r in first], [r['id'] for r in reversed(records)])
+        bad = self.path / (records[1]['id'] + '.json')
+        bad.write_bytes(b'\xff')
+        for _ in range(2):
+            with patch.object(self.store, '_read_one', wraps=self.store._read_one) as read:
+                result = self.store.recent_metadata().result()
+                self.assertEqual([r['id'] for r in result], [records[2]['id'], records[0]['id']])
+                self.assertEqual(result.unreadable_count, 1)
+                read.assert_called_once_with(records[1]['id'])
+        bad.write_text(json.dumps(records[1]))
+        result = self.store.recent_metadata().result()
+        self.assertEqual(result.unreadable_count, 0)
+        self.assertEqual([r['id'] for r in result], [r['id'] for r in reversed(records)])
+        with patch.object(self.store, '_read_one', wraps=self.store._read_one) as read:
+            self.store.recent_metadata().result()
+            read.assert_not_called()
+
+    def test_individual_validation_failures_do_not_weaken_checks_or_block_other_records(self):
+        healthy, rejected = self.record(), self.record()
+        self.store.save(healthy).result()
+        self.store.save(rejected).result()
+        bad = self.path / (rejected['id'] + '.json')
+        for data in (b'{', b'\xff', json.dumps({**rejected, 'version': 2}).encode(),
+                     json.dumps({**rejected, 'id': 'a' * 32}).encode()):
+            bad.write_bytes(data)
+            result = self.store.recent_metadata().result()
+            self.assertEqual([r['id'] for r in result], [healthy['id']])
+            self.assertEqual(result.unreadable_count, 1)
+            with self.assertRaises((ValueError, UnicodeError)):
+                self.store.load(rejected['id']).result()
+            self.assertEqual(bad.read_bytes(), data)
+        bad.write_text(json.dumps(rejected))
+        bad.chmod(0o644)
+        result = self.store.recent_metadata().result()
+        self.assertEqual(result.unreadable_count, 1)
+        with self.assertRaises(OSError):
+            self.store.load(rejected['id']).result()
+        self.assertEqual(bad.stat().st_mode & 0o777, 0o644)
+
+    def test_full_snapshot_read_failure_also_blocks_retention_after_cached_metadata(self):
+        old = self.record(updated=time.time() - 31 * 86400, pinned=True)
+        broken, healthy = self.record(), self.record()
+        for record in (old, broken, healthy):
+            self.store.save(record).result()
+        self.store.recent_metadata().result()
+        old['pinned'] = False
+        self.store.save(old).result()
+        original = self.store._read_one
+        def read(identifier):
+            if identifier == broken['id']:
+                raise PermissionError('synthetic denied file')
+            return original(identifier)
+        with patch.object(self.store, '_read_one', side_effect=read):
+            result = self.store.recent().result()
+            self.store.deactivate(broken['id']).result()
+            self.assertTrue((self.path / (old['id'] + '.json')).exists())
+            with self.assertRaises(PermissionError):
+                self.store.load(broken['id']).result()
+            self.assertEqual(self.store.recent_metadata().result().unreadable_count, 1)
+        self.assertEqual(result.unreadable_count, 1)
+        self.assertEqual({r['id'] for r in result}, {old['id'], healthy['id']})
+        self.assertTrue((self.path / (old['id'] + '.json')).exists())
+
+    def test_directory_enumeration_failure_is_not_an_empty_or_partial_listing(self):
+        self.store.save(self.record()).result()
+        self.store.recent_metadata().result()
+        with patch('chat_foundation.core.history.os.listdir', side_effect=PermissionError('private path')):
+            with self.assertRaises(PermissionError):
+                self.store.recent_metadata().result()
 
     def test_unknown_version_and_nonfinite_time_not_silently_accepted(self):
         for changes in ({'version': 2}, {'version': True}, {'id': 1}, {'updated': 1e12}, {'updated': float('nan')}, {'updated': float('inf')}, {'messages': [1]}):

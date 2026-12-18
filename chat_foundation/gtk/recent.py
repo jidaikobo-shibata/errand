@@ -16,6 +16,9 @@ class RecentConversations(Adw.Dialog):
                           margin_start=16, margin_end=16, margin_top=12, margin_bottom=16)
         self.status = Gtk.Label(label='会話を読み込んでいます…', wrap=True, xalign=0)
         content.append(self.status)
+        self.warning = Gtk.Label(wrap=True, xalign=0, selectable=True, focusable=True, visible=False)
+        self.warning.add_css_class('warning')
+        content.append(self.warning)
         self.list = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
         self.list.add_css_class('boxed-list')
         scroll = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
@@ -31,10 +34,18 @@ class RecentConversations(Adw.Dialog):
             try:
                 records = result.result()
             except Exception:
-                GLib.idle_add(self.failed)
+                GLib.idle_add(self.list_failed)
             else:
                 GLib.idle_add(self.loaded, records)
         future.add_done_callback(done)
+
+    def list_failed(self):
+        if not self._closed:
+            self.warning.set_visible(False)
+            while (child := self.list.get_first_child()) is not None:
+                self.list.remove(child)
+            self.failed()
+        return False
 
     def failed(self, message=None):
         if not self._closed:
@@ -48,7 +59,15 @@ class RecentConversations(Adw.Dialog):
             return False
         while (child := self.list.get_first_child()) is not None:
             self.list.remove(child)
-        self.status.set_text('開くだけではAIへ送信しません。' if records else '保存した会話はまだありません。')
+        unreadable = getattr(records, 'unreadable_count', 0)
+        warning = f'読み込めなかった会話が{unreadable}件あります。' if unreadable else ''
+        self.warning.set_text(warning)
+        self.warning.update_property([Gtk.AccessibleProperty.LABEL], [warning])
+        self.warning.set_visible(bool(unreadable))
+        if unreadable and hasattr(self.warning, 'announce'):
+            self.warning.announce(warning, Gtk.AccessibleAnnouncementPriority.MEDIUM)
+        self.status.set_text('開くだけではAIへ送信しません。' if records else
+                             '表示できる会話はありません。' if unreadable else '保存した会話はまだありません。')
         for record in records:
             state = {'draft': '下書き', 'running': '回答途中で終了', 'answered': '回答済み'}.get(record['state'], '')
             date = datetime.fromtimestamp(record['updated']).strftime('%Y/%m/%d %H:%M')

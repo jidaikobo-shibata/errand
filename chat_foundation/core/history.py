@@ -56,6 +56,13 @@ def validate_record(value):
     return result
 
 
+class HistoryListing(list):
+    """List-compatible result with a sanitized count of rejected records."""
+    def __init__(self, records=(), *, unreadable_count=0):
+        super().__init__(records)
+        self.unreadable_count = unreadable_count
+
+
 class HistoryStore:
     """Ordered private snapshots, lightweight metadata and bounded pending bodies.
 
@@ -73,6 +80,7 @@ class HistoryStore:
         self._lock = threading.Lock()
         self._fd = None
         self._metadata = None
+        self._unreadable_count = 0
         self._signatures = {}
         self._writes = {}
         self._prune_entry = None
@@ -159,23 +167,32 @@ class HistoryStore:
 
     def _sync_metadata(self):
         if self.path is None:
+            self._unreadable_count = 0
             self._metadata = {key: {k: value[k] for k in self.META_FIELDS}
                               for key, value in self._memory.items()}
             return
         directory = self._directory()
         metadata, signatures = {}, {}
+        unreadable = 0
         for name in os.listdir(directory):
             if not name.endswith('.json') or not ID.fullmatch(name[:-5]):
                 continue
             identifier = name[:-5]
-            signature = self._check_file(os.stat(name, dir_fd=directory, follow_symlinks=False))
-            if self._metadata is not None and self._signatures.get(identifier) == signature:
-                value = self._metadata[identifier]
-            else:
-                record = self._read_one(identifier)
-                value = {k: record[k] for k in self.META_FIELDS}
+            try:
+                signature = self._check_file(os.stat(name, dir_fd=directory, follow_symlinks=False))
+                if self._metadata is not None and self._signatures.get(identifier) == signature:
+                    value = self._metadata[identifier]
+                else:
+                    record = self._read_one(identifier)
+                    value = {k: record[k] for k in self.META_FIELDS}
+            except (OSError, ValueError, RecursionError):
+                # Keep all validation intact. Never cache or expose a rejected
+                # record, and retry it next time so repairs become visible.
+                unreadable += 1
+                continue
             metadata[identifier], signatures[identifier] = value, signature
         self._metadata, self._signatures = metadata, signatures
+        self._unreadable_count = unreadable
 
     def _delete(self, identifier):
         name = self._identifier(identifier)
@@ -191,9 +208,16 @@ class HistoryStore:
             self._metadata.pop(identifier, None)
         self._signatures.pop(identifier, None)
 
+    def _metadata_listing(self):
+        return HistoryListing(sorted(self._metadata.values(), key=lambda r: r['updated'], reverse=True),
+                              unreadable_count=self._unreadable_count)
+
     def _prune(self):
         self._sync_metadata()
-        values = sorted(self._metadata.values(), key=lambda r: r['updated'], reverse=True)
+        values = self._metadata_listing()
+        if values.unreadable_count:
+            # A partial inventory cannot justify deleting even healthy records.
+            return values
         with self._lock:
             active = set(self._active)
         count = 0
@@ -203,7 +227,7 @@ class HistoryStore:
             count += 1
             if count > 20 or value['updated'] < time.time() - 30 * 86400:
                 self._delete(value['id'])
-        return sorted(self._metadata.values(), key=lambda r: r['updated'], reverse=True)
+        return self._metadata_listing()
 
     def _save(self, record):
         value = validate_record(record)
@@ -278,9 +302,24 @@ class HistoryStore:
     def delete(self, identifier):
         return self._barrier(self._delete, identifier)
 
+    def _invalidate_metadata(self, identifier):
+        if not isinstance(identifier, str):
+            return
+        if self._metadata is not None:
+            self._metadata.pop(identifier, None)
+        self._signatures.pop(identifier, None)
+
     def load(self, identifier):
         """Read just the selected conversation, checking its actual file again."""
-        return self._barrier(self._read_one, identifier)
+        def read():
+            try:
+                return self._read_one(identifier)
+            except (OSError, ValueError, RecursionError):
+                # A denial after a cached validation must also suspend retention
+                # until a fresh scan can validate this record again.
+                self._invalidate_metadata(identifier)
+                raise
+        return self._barrier(read)
 
     def recent_metadata(self):
         """List lightweight metadata; never retain all conversation bodies."""
@@ -288,7 +327,25 @@ class HistoryStore:
 
     def recent(self):
         """Compatibility API for callers explicitly requesting full snapshots."""
-        return self._barrier(lambda: [self._read_one(r['id']) for r in self._prune()])
+        def read():
+            self._sync_metadata()
+            metadata = self._metadata_listing()
+            records = HistoryListing(unreadable_count=metadata.unreadable_count)
+            for row in metadata:
+                try:
+                    records.append(self._read_one(row['id']))
+                except (OSError, ValueError, RecursionError):
+                    self._invalidate_metadata(row['id'])
+                    records.unreadable_count += 1
+            if records.unreadable_count:
+                return records
+            # Full-snapshot callers must finish their reads before retention is
+            # allowed: a read may fail even after a cached metadata validation.
+            retained = self._prune()
+            identifiers = {row['id'] for row in retained}
+            return HistoryListing((row for row in records if row['id'] in identifiers),
+                                  unreadable_count=retained.unreadable_count)
+        return self._barrier(read)
 
     def close(self):
         with self._lock:
